@@ -84,37 +84,103 @@ function compactRpgHistory(messages,blocks){
       if(seen.has(key)){duplicates++;continue;}
       seen.add(key);summaries.push(summarizeResult(r));
     }
-    if(summaries.length)out.push({role:'assistant',content:'[历史投骰记录] '+summaries.join('；')});
+    if(summaries.length)out.push({role:'assistant',content:(first.current?'[本回合已取得骰点] ':'[历史投骰记录] ')+summaries.join('；')});
     i=end-1;compacted++;
   }
   return {messages:out,compacted,duplicates};
 }
 
-function repeatedTail(chat,messages){
-  if(!Array.isArray(messages)||!chat.length)return false;
-  const latest=pureRpgBlock(chat[chat.length-1]),previous=pureRpgBlock(chat[chat.length-2]);
-  if(!latest||!previous||latest.length!==1||previous.length!==1)return false;
-  const a=latest[0],b=previous[0];
-  if(!a.result.replayed||a.id===b.id||fingerprint(a.result)!==fingerprint(b.result))return false;
-  const ids=new Set(messages.filter(m=>m?.role==='tool').map(m=>m.tool_call_id));
-  return ids.has(a.id)&&ids.has(b.id);
+function liveRpgBlocks(chat) {
+  let start=-1;
+  for(let i=chat.length-1;i>=0;i--)if(chat[i]?.is_user&&!chat[i]?.is_system){start=i;break;}
+  if(start<0)return [];
+  const counts=new Map();
+  for(const m of chat)for(const v of (Array.isArray(m?.extra?.tool_invocations)?m.extra.tool_invocations:[]))if(typeof v?.id==='string')counts.set(v.id,(counts.get(v.id)||0)+1);
+  const out=[];
+  for(let i=start+1;i<chat.length;i++){
+    const records=pureRpgBlock(chat[i]);
+    if(records&&records.every(r=>counts.get(r.id)===1))out.push({index:i,turn:start,records,current:true});
+  }
+  return out;
 }
 
-function prepareRpgRequest(request,chat,prefs){
-  if(!request||!Array.isArray(request.messages))return {compacted:0,duplicates:0,guarded:false,auto:false};
-  const p=historyPrefs(prefs);
-  const old=p.compactHistory?oldRpgBlocks(chat,p.historyKeep):[];
-  const result=compactRpgHistory(request.messages,old);
-  if(result.compacted)request.messages=result.messages;
-  const onlyRpg=Array.isArray(request.tools)&&request.tools.length>0&&request.tools.every(t=>t?.type==='function'&&t.function?.name==='rpg_roll');
-  let guarded=false,auto=false;
-  if(onlyRpg&&!request.json_schema&&!['quiet','impersonate','continue'].includes(request.type)){
-    if(p.guardLoop&&request.tool_choice!=='none'&&repeatedTail(chat,request.messages)){
-      request.tool_choice='none';guarded=true;
-    }else if(request.tool_choice==='required'||request.tool_choice?.function?.name==='rpg_roll'){
-      request.tool_choice='auto';auto=true;
+function currentReplay(chat,messages){
+  const blocks=liveRpgBlocks(chat);
+  const rpgIds=new Set(messages.flatMap(m=>Array.isArray(m?.tool_calls)?m.tool_calls.filter(c=>c?.function?.name==='rpg_roll').map(c=>c.id):[]));
+  const sent=new Map(messages.filter(m=>m?.role==='tool'&&rpgIds.has(m.tool_call_id)).map(m=>[m.tool_call_id,parseRpgResult(m.content)]));
+  const ordered=blocks.flatMap(b=>b.records.map(r=>({...r,index:b.index})));
+  const latest=ordered.filter(r=>sent.has(r.id)&&sent.get(r.id)&&fingerprint(sent.get(r.id))===fingerprint(r.result)).at(-1);
+  if(!latest?.result.replayed)return null;
+  const later=chat.slice(latest.index+1);
+  // Do not act on a prior finished response or a later unrelated tool invocation.
+  if(later.some(m=>m?.is_user||Array.isArray(m?.extra?.tool_invocations)||(!m?.is_system&&typeof m?.mes==='string'&&!['','...'].includes(m.mes.trim()))))return null;
+  const prior=ordered.some(r=>r.index<latest.index&&r.id!==latest.id&&fingerprint(r.result)===fingerprint(latest.result));
+  return prior?{blocks,latest}:null;
+}
+
+function addExclusions(raw,keys,parseYaml){
+  let parsed;
+  const source=typeof raw==='string'?raw.trim():'';
+  if(!source)parsed=[];
+  else if(typeof parseYaml==='function'){
+    try{parsed=parseYaml(source);}catch{return null;}
+  }else{
+    try{parsed=JSON.parse(source);}catch{
+      const lines=source.split(/\r?\n/).map(s=>s.trim()).filter(s=>s&&!s.startsWith('#'));
+      if(lines.every(s=>/^-\s+[A-Za-z_][\w.-]*\s*(?:#.*)?$/.test(s)))parsed=lines.map(s=>s.replace(/^-\s+/,'').split(/\s+#/)[0].trim());
+      else if(/^[A-Za-z_][\w.-]*$/.test(source))parsed=source;
+      else return null;
     }
   }
-  return {compacted:result.compacted,duplicates:result.duplicates,guarded,auto};
+  const current=Array.isArray(parsed)?parsed:typeof parsed==='string'?[parsed]:parsed&&typeof parsed==='object'?Object.keys(parsed):parsed==null?[]:null;
+  if(!current||current.some(k=>typeof k!=='string'))return null;
+  return JSON.stringify([...new Set([...current,...keys])]);
 }
-export {parseRpgResult,historyPrefs,oldRpgBlocks,compactRpgHistory,repeatedTail,prepareRpgRequest};
+
+function prepareRpgRequest(request,chat,prefs,parseYaml){
+  const empty={compacted:0,duplicates:0,guarded:false,auto:false,removed:false};
+  if(!request||!Array.isArray(request.messages))return empty;
+  const p=historyPrefs(prefs);
+  const generation=!request.json_schema&&!['quiet','impersonate','continue'].includes(request.type);
+  const tools=Array.isArray(request.tools)?request.tools:[];
+  const hasRpg=tools.some(t=>t?.type==='function'&&t.function?.name==='rpg_roll');
+  const others=tools.filter(t=>!(t?.type==='function'&&t.function?.name==='rpg_roll'));
+  const onlyRpg=hasRpg&&!others.length;
+  const old=p.compactHistory?oldRpgBlocks(chat,p.historyKeep):[];
+  let result=compactRpgHistory(request.messages,old);
+  let guarded=false,auto=false,removed=false;
+  const replay=generation&&p.guardLoop?currentReplay(chat,result.messages):null;
+  if(replay){
+    const live=compactRpgHistory(result.messages,replay.blocks);
+    const liveIds=new Set(replay.blocks.flatMap(b=>b.records.map(r=>r.id)));
+    const remaining=live.messages.some(m=>Array.isArray(m?.tool_calls)&&m.tool_calls.some(t=>liveIds.has(t.id))||m?.role==='tool'&&liveIds.has(m.tool_call_id));
+    // Convert complete current RPG pairs into ordinary text before withdrawing its definition.
+    // If a pair is incomplete, keep protocol intact and use the weaker none strategy.
+    const isCustom=request.chat_completion_source==='custom'||typeof request.custom_include_body==='string'||typeof request.custom_exclude_body==='string';
+    const noTools=!others.length;
+    const exclude=isCustom&&noTools?addExclusions(request.custom_exclude_body,['tools','tool_choice'],parseYaml):'';
+    if(live.compacted&&!remaining&&exclude!==null){
+      result={messages:live.messages,compacted:result.compacted+live.compacted,duplicates:result.duplicates+live.duplicates};
+      if(noTools){
+        delete request.tools;
+        delete request.tool_choice;
+        if(isCustom)request.custom_exclude_body=exclude;
+      }else{
+        request.tools=others;
+        if(request.tool_choice==='required'||request.tool_choice?.function?.name==='rpg_roll')request.tool_choice='auto';
+      }
+      // Keep the instruction close to the current results, but do not add a new user turn to the saved chat.
+      const lastLive=result.messages.findLastIndex(m=>m?.role==='assistant'&&typeof m.content==='string'&&m.content.startsWith('[本回合已取得骰点]'));
+      if(lastLive>=0)result.messages[lastLive]={...result.messages[lastLive],content:result.messages[lastLive].content+'\n本回合上述骰点已固定。直接按世界书结算并输出剧情及状态栏；若有尚未取得的必要骰点，先输出可确定部分并保留未结算事项，不得编造或重投。'};
+      guarded=true;removed=true;
+    }else if(onlyRpg){
+      request.tool_choice='none';guarded=true;
+    }
+  }
+  if(!guarded&&generation&&onlyRpg&&(request.tool_choice==='required'||request.tool_choice?.function?.name==='rpg_roll')){
+    request.tool_choice='auto';auto=true;
+  }
+  if(result.compacted)request.messages=result.messages;
+  return {compacted:result.compacted,duplicates:result.duplicates,guarded,auto,removed};
+}
+export {parseRpgResult,historyPrefs,oldRpgBlocks,compactRpgHistory,liveRpgBlocks,currentReplay,addExclusions,prepareRpgRequest};

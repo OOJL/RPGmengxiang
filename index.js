@@ -15,7 +15,7 @@ async function persist(c,data){
   render();
 }
 const service=createRollService({context,read,persist,hasChat,turnKey});
-const PROMPT="<RPG dice rules>\n所有需要随机数的游戏机制统一调用rpg_roll；骰子面数与数量依据实际世界书规则。AI负责战斗、属性判定、经验、升级、伤害、吸血、BUFF、装备、状态栏及剧情，插件只生成并记录随机数。\n\n- 每条玩家消息从batch=1开始，后续确有必要的新判定依次使用batch=2、3等。\n- 投骰前确定行动、判定用途、目标、骰子面数和数量。每个骰组提交唯一purpose、sides、count；例如第一击命中D20、第一击武器伤害D8、第一击技能伤害D10。\n- 可以将已确定的多个独立骰组一次提交；依赖前一步结果的判定，可在条件成立后提交下一批。预先声明的条件骰仅在对应条件成立时生效。\n- 必须按purpose及组内顺序使用返回的全部适用骰子。禁止挑选高点数、调换用途、丢弃不利结果、编造骰子、为同一判定改名重投或额外请求备用骰子。未触发条件的预投骰应标记不适用，不得挪作他用。\n- 重生成同一条消息时复用相同批次及用途；插件会返回已有结果。不得通过增加批次、修改用途或更改面数重投已有判定。\n- 装备、技能、道具和经验的骰式统一为静态格式，如8+2d6。调用插件获得两枚D6结果后，由AI按世界书计算8+第一枚+第二枚；不再使用酒馆roll宏。\n- 按原世界书规则和标签输出完整判定、结算结果及状态栏；展示的骰子必须与插件记录一致。\n- 工具报错时先修正调用参数；已有结果必须复用，不得以自编数字代替。\n- 工具返回 ok:true 时，立即读取并使用全部适用骰点。replayed:true 表示原结果已经可用，无须再次调用同一批次。只有确实尚缺、且依赖前序结果的新判定才调用下一批。\n- 本回合骰点齐全时，结束工具调用，直接输出完整剧情与结算。若工具暂不可用，不得伪造骰点；已有结果仍有效。\n- [历史投骰记录] 是已经完成的旧回合摘要，仅用于回忆，不得当作本回合新骰点。\n</RPG dice rules>\n";
+const PROMPT="<RPG dice rules>\n所有需要随机数的游戏机制统一调用rpg_roll；骰子面数与数量依据实际世界书规则。AI负责战斗、属性判定、经验、升级、伤害、吸血、BUFF、装备、状态栏及剧情，插件只生成并记录随机数。\n\n- 每条玩家消息从batch=1开始，后续确有必要的新判定依次使用batch=2、3等。\n- 投骰前确定行动、判定用途、目标、骰子面数和数量。每个骰组提交唯一purpose、sides、count；例如第一击命中D20、第一击武器伤害D8、第一击技能伤害D10。\n- 可以将已确定的多个独立骰组一次提交；依赖前一步结果的判定，可在条件成立后提交下一批。预先声明的条件骰仅在对应条件成立时生效。\n- 必须按purpose及组内顺序使用返回的全部适用骰子。禁止挑选高点数、调换用途、丢弃不利结果、编造骰子、为同一判定改名重投或额外请求备用骰子。未触发条件的预投骰应标记不适用，不得挪作他用。\n- 重生成同一条消息时复用相同批次及用途；插件会返回已有结果。不得通过增加批次、修改用途或更改面数重投已有判定。\n- 装备、技能、道具和经验的骰式统一为静态格式，如8+2d6。调用插件获得两枚D6结果后，由AI按世界书计算8+第一枚+第二枚；不再使用酒馆roll宏。\n- 按原世界书规则和标签输出完整判定、结算结果及状态栏；展示的骰子必须与插件记录一致。\n- 工具报错时先修正调用参数；已有结果必须复用，不得以自编数字代替。\n- 工具返回 ok:true 时，立即读取并使用全部适用骰点。replayed:true 表示原结果已经可用，无须再次调用同一批次。只有确实尚缺、且依赖前序结果的新判定才调用下一批。\n- 本回合骰点齐全时，结束工具调用，直接输出完整剧情与结算。若工具暂不可用，不得伪造骰点；已有结果仍有效。\n- [历史投骰记录] 是已经完成的旧回合摘要，仅用于回忆，不得当作本回合新骰点。\n- 如果插件因连续重复投骰暂时撤下工具，[本回合已取得骰点] 仍是本回合真实固定骰点，直接用来结算。不得为了获取已经固定的点数再次调用；缺少必要骰点时先结算可确定部分，保留未结算事项。\n</RPG dice rules>\n";
 const tool={
   name:'rpg_roll',displayName:'RPG：随机投骰',
   description:'通用随机骰子。每个骰组先确定唯一用途purpose、面数sides、数量count；按指定顺序返回真实随机点数，不计算任何RPG规则。每条玩家消息从batch=1开始，依赖前一步的新判定依次增加batch；相同批次必须复用，禁止对同一用途重投、改名重投、挑选点数或交换用途。已有批次不可修改。ok:true 或 replayed:true 后直接采用结果；骰点齐全就停止调用并输出正文，只有缺少新判定时才能调用下一批。',
@@ -33,11 +33,17 @@ const tool={
 };
 let registered=false,panel=null,listeners=false,requestHook=false;
 let lastRequest=null;
-function onRequest(request){
+async function onRequest(request){
   const c=context();
   if(!hasChat(c)||!read(c).enabled)return;
   try{
-    const stats=prepareRpgRequest(request,c.chat??[],read(c));
+    let parseYaml;
+    if(typeof window!=='undefined'&&(typeof request?.custom_exclude_body==='string'||request?.chat_completion_source==='custom')){
+      try{parseYaml=(await import('../../../../lib.js')).yaml.parse;}catch{}
+    }
+    if(context()?.chatMetadata!==c.chatMetadata)return;
+    const stats=prepareRpgRequest(request,c.chat??[],read(c),parseYaml);
+    if(stats.guarded)console.info('[RPG Dice v1.1.1]',stats.removed?'重复批次：已撤下 RPG 工具并保留骰点':'重复批次：已请求禁止工具调用');
     lastRequest={metadata:c.chatMetadata,...stats};
     render();
   }catch(e){console.warn('[RPG Dice] Request cleanup skipped:',e);}
@@ -55,7 +61,7 @@ function renderHistory(c,m){
   for(const el of [panel.compact,panel.keep,panel.guard,panel.hide])el.disabled=!hasChat(c);
   const stats=lastRequest?.metadata===c?.chatMetadata?lastRequest:null;
   panel.historyStatus.textContent=(requestHook?'请求清理接口已接入':'当前酒馆缺少请求清理接口')+' | 可压缩历史工具组 '+blocks.length+
-    (stats?' | 上次发送压缩 '+stats.compacted+' 组，去重 '+stats.duplicates+' 组'+(stats.guarded?'，已触发止循环':stats.auto?'，已纠正强制工具调用':''):'');
+    (stats?' | 上次发送压缩 '+stats.compacted+' 组，去重 '+stats.duplicates+' 组'+(stats.guarded?(stats.removed?'，已撤下 RPG 工具':'，已请求禁止工具调用'):stats.auto?'，已纠正强制工具调用':''):'');
 }
 function savePreference(key,value){
   const called=context();
@@ -83,7 +89,7 @@ function mount(){
   if(document.getElementById('rpg-engine-panel'))return;
   const host=document.querySelector('#extensions_settings2')||document.querySelector('#extensions_settings');if(!host)return;
   const root=make('section',undefined,'rpg-engine-panel inline-drawer');root.id='rpg-engine-panel';
-  const head=make('div',undefined,'inline-drawer-toggle inline-drawer-header');head.append(make('b','RPG Dice · 通用随机骰子 v1.1'),make('div',undefined,'inline-drawer-icon fa-solid fa-circle-chevron-down down'));
+  const head=make('div',undefined,'inline-drawer-toggle inline-drawer-header');head.append(make('b','RPG Dice · 通用随机骰子 v1.1.1'),make('div',undefined,'inline-drawer-icon fa-solid fa-circle-chevron-down down'));
   const body=make('div',undefined,'inline-drawer-content');
   const label=make('label',undefined,'checkbox_label'),enabled=make('input');enabled.type='checkbox';label.append(enabled,make('span','当前聊天启用随机骰子'));
   const status=make('div','','rpg-engine-status'),summary=make('pre','','rpg-engine-summary');
@@ -113,6 +119,6 @@ function boot(retry=0){
   if(!requestHook&&c?.eventSource&&types?.CHAT_COMPLETION_SETTINGS_READY){c.eventSource.on(types.CHAT_COMPLETION_SETTINGS_READY,onRequest);requestHook=true;}
   mount();render();
   if(!listeners&&c?.eventSource&&types){listeners=true;for(const k of ['CHAT_CHANGED','MESSAGE_SENT','MESSAGE_RECEIVED','MESSAGE_UPDATED','MESSAGE_DELETED','TOOL_CALLS_RENDERED','SETTINGS_UPDATED','MAIN_API_CHANGED','CHATCOMPLETION_SOURCE_CHANGED','CHATCOMPLETION_MODEL_CHANGED','CONNECTION_PROFILE_LOADED'])if(types[k])c.eventSource.on(types[k],render);}
-  if((!registered||!panel)&&retry<20&&typeof window!=='undefined')setTimeout(()=>boot(retry+1),500);
+  if((!registered||!panel||!requestHook)&&retry<20&&typeof window!=='undefined')setTimeout(()=>boot(retry+1),500);
 }
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>boot(),{once:true});else boot();
