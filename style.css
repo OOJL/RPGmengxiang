@@ -7,3 +7,5 @@
 .rpg-aux-box{border:1px solid var(--SmartThemeBorderColor);border-radius:6px;padding:.6em;margin:.4em 0}.rpg-aux-field{display:flex;flex-direction:column;gap:.2em;margin:.5em 0}.rpg-aux-field input,.rpg-aux-field textarea{width:100%;box-sizing:border-box}.rpg-aux-box .rpg-engine-buttons{margin:.5em 0}
 
 .rpg-aux-box textarea{width:100%;box-sizing:border-box;resize:vertical}
+
+.rpg-engine-panel .rpg-pool-preview{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;max-height:12em;overflow-y:auto;user-select:text;font-variant-numeric:tabular-nums;line-height:1.6;padding:.6em;border:1px solid var(--SmartThemeBorderColor);border-radius:6px;margin:.4em 0}.rpg-engine-panel .rpg-aux-box details{margin-top:.5em}.rpg-engine-panel .rpg-aux-box summary{cursor:pointer}

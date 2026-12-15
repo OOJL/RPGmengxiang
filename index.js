@@ -3,7 +3,7 @@ import {historyPrefs,oldRpgBlocks,prepareRpgRequest} from './history.js';
 import {fastEnabled,hiddenCardIndices,privatizeDiceCard,prepareFastRequest} from './fast.js';
 import {auxEnabled,normalizeAuxConfig,normalizeAuxUrl,validateAuxConfig,selectAuxContext,requestAuxPlan,hasAuxNoDice,markAuxNoDice,prepareAuxWithoutDice} from './auxiliary.js';
 import {JUDGE_SYSTEM,judgeEnabled,parseJudgePlan,getLockedJudgement,lockJudgement,prepareJudgeRequest} from './judge.js';
-import {DEFAULT_POOL,poolEnabled,getPoolSpec,parsePoolSpec,formatPoolSpec,poolSize,createPoolBuffer,getLockedPool,lockPool,prepareRandomPoolRequest} from './random-pool.js';
+import {DEFAULT_POOL,poolEnabled,getPoolSpec,parsePoolSpec,formatPoolSpec,poolSize,createPoolBuffer,getLockedPool,lockPool,formatPoolPreview,prepareRandomPoolRequest} from './random-pool.js';
 
 const KEY='rpg_dice_v1';
 const LEGACY_KEY='rpg_engine_combat_xp_v1';
@@ -138,9 +138,10 @@ async function auxiliaryRequest(request,c,parseYaml){
 }
 // An unassigned next-turn pool stays in memory. Only the claimed pool is persisted.
 function prewarmPool(c=context(),m=read(c)){
-  if(!requestHook||!hasChat(c)||!m.enabled||!poolEnabled(m))return false;
-  try{poolBuffer.prepare(c.chatMetadata,getPoolSpec(m));return true;}
-  catch(e){poolNotice='骰池准备失败：'+String(e?.message??'未知错误');poolNoticeOwner=c.chatMetadata;return false;}
+  // The local preview is available even when injection is disabled.
+  if(!hasChat(c)||!poolEnabled(m))return null;
+  try{return poolBuffer.prepare(c.chatMetadata,getPoolSpec(m));}
+  catch(e){poolNotice='骰池准备失败：'+String(e?.message??'未知错误');poolNoticeOwner=c.chatMetadata;return null;}
 }
 async function randomPoolRequest(request,c,parseYaml){
   const key=turnKey(c),m=read(c);
@@ -167,6 +168,8 @@ async function randomPoolRequest(request,c,parseYaml){
       // Persist before transmission. If saving fails the next pool is not consumed.
       if(updated!==state)await persist(now,updated);
       poolBuffer.consume(owner,next);
+      // Immediately replace the consumed preview, including when the request is later cancelled.
+      if(context()?.chatMetadata===owner)render();
       return getLockedPool(updated,key);
     });
     if(context()?.chatMetadata!==owner||turnKey(context())!==key)return {random:true,phase:'cancelled'};
@@ -189,11 +192,11 @@ async function onRequest(request){
     const m=read(c),key=turnKey(c);
     const stats=effectivePool(c,m)?await randomPoolRequest(request,c,parseYaml):auxEnabled(m)?await auxiliaryRequest(request,c,parseYaml):fastEnabled(m)?prepareFastRequest(request,c.chat??[],currentBatches(c,m),parseYaml):prepareRpgRequest(request,c.chat??[],m,parseYaml);
     if(context()?.chatMetadata!==c.chatMetadata||turnKey(context())!==key||stats.phase==='cancelled')return;
-    if(stats.phase==='pool')console.info('[RPG Dice v1.5.1] Random 骰池已注入（'+stats.diceCount+' 枚，无 RPG 工具）');
-    else if(stats.phase==='pool-fallback'||stats.phase==='pool-unavailable')console.warn('[RPG Dice v1.5.1] Random 骰池或工具参数受限');
-    else if(stats.phase==='settling')console.info('[RPG Dice v1.5.1] 已转交本轮骰点并撤下 RPG 工具');
-    else if(stats.phase==='aux-fallback')console.warn('[RPG Dice v1.5.1] 辅助判定失败，使用原快速模式');
-    else if(stats.phase==='fallback')console.warn('[RPG Dice v1.5.1] 工具撤下受限');
+    if(stats.phase==='pool')console.info('[RPG Dice v1.6.0] Random 骰池已注入（'+stats.diceCount+' 枚，无 RPG 工具）');
+    else if(stats.phase==='pool-fallback'||stats.phase==='pool-unavailable')console.warn('[RPG Dice v1.6.0] Random 骰池或工具参数受限');
+    else if(stats.phase==='settling')console.info('[RPG Dice v1.6.0] 已转交本轮骰点并撤下 RPG 工具');
+    else if(stats.phase==='aux-fallback')console.warn('[RPG Dice v1.6.0] 辅助判定失败，使用原快速模式');
+    else if(stats.phase==='fallback')console.warn('[RPG Dice v1.6.0] 工具撤下受限');
     lastRequest={metadata:c.chatMetadata,turn:key,...stats};
     render();
   }catch(e){console.warn('[RPG Dice] Request cleanup skipped:',e);}
@@ -211,7 +214,7 @@ function onToolsPerformed(invocations){
   try{privatizeDiceCard(c.chat??[],invocations,currentBatches(c,m),renderOtherTools);}
   catch(e){console.warn('[RPG Dice] Private card cleanup skipped:',e);}
 }
-function renderHistory(c,m){
+function renderHistory(c,m,preview=null){
   const prefs=historyPrefs(m),random=poolEnabled(m),lockedPool=poolForTurn(c,m)!==null,fast=(effectiveFast(m)||lockedPool)&&requestHook;
   const blocks=prefs.compactHistory&&m.enabled?oldRpgBlocks(c?.chat??[],prefs.historyKeep):[];
   const hidden=new Set(m.enabled&&fast?hiddenCardIndices(c?.chat??[]):prefs.hideHistory?blocks.map(b=>b.index):[]);
@@ -221,18 +224,23 @@ function renderHistory(c,m){
   if(!panel)return;
   panel.pool.checked=random;panel.pool.disabled=!hasChat(c);panel.poolBox.hidden=!random;
   panel.judge.checked=m.judgeMode===true;panel.judge.disabled=!hasChat(c)||random||!auxEnabled(m);panel.aux.checked=auxEnabled(m);panel.aux.disabled=!hasChat(c)||random;panel.auxBox.hidden=random||!auxEnabled(m);panel.fast.checked=fastEnabled(m);panel.fast.disabled=!hasChat(c)||random||auxEnabled(m);panel.legacy.hidden=effectiveFast(m)||lockedPool;panel.compact.checked=prefs.compactHistory;panel.keep.value=String(prefs.historyKeep);
+  panel.rerollPool.disabled=!hasChat(c)||!random||panel.rerollBusy===true;
+  panel.lockedDetails.hidden=!lockedPool;
   if(random){
     try{
       const spec=getPoolSpec(m),formatted=formatPoolSpec(spec);
       if(panel.poolOwner!==c?.chatMetadata||panel.poolSaved!==formatted){panel.poolText.value=formatted;panel.poolOwner=c?.chatMetadata;panel.poolSaved=formatted;}
-      panel.poolStatus.textContent=(poolNoticeOwner===c?.chatMetadata&&poolNotice?poolNotice+' | ':'')+spec.length+' 种 / '+poolSize(spec)+' 枚骰子 · 点数仅 AI 可见';
-    }catch(e){panel.poolStatus.textContent='骰池配置无效：'+e.message;}
-  }
+      panel.poolPreview.textContent=preview?formatPoolPreview(preview):'暂无可用骰池';
+      panel.poolStatus.textContent=(poolNoticeOwner===c?.chatMetadata&&poolNotice?poolNotice+' | ':'')+spec.length+' 种 / '+poolSize(spec)+' 枚骰子'+(m.enabled?' · 待下次新玩家行动使用':' · 仅预览，尚未启用注入');
+    }catch(e){panel.poolStatus.textContent='骰池配置无效：'+e.message;panel.poolPreview.textContent='暂无可用骰池';}
+    try{panel.lockedPreview.textContent=lockedPool?formatPoolPreview(poolForTurn(c,m)):'';}
+    catch{panel.lockedPreview.textContent='当前回合骰池存档无效';}
+  }else{panel.poolPreview.textContent='';panel.lockedPreview.textContent='';}
   panel.guard.checked=prefs.guardLoop;panel.hide.checked=prefs.hideHistory;
   for(const el of [panel.compact,panel.keep,panel.guard,panel.hide])el.disabled=!hasChat(c);
   const stats=lastRequest?.metadata===c?.chatMetadata&&lastRequest?.turn===turnKey(c)?lastRequest:null;
   if(random||lockedPool){
-    let status=!requestHook?'当前酒馆缺少请求接口，Random 未生效':!m.enabled?'请启用当前聊天随机骰子':random?'Random · 下一回合骰池已提前准备 · 无辅助请求':'本回合复用已锁定骰池，下个玩家回合恢复所选模式';
+    let status=!requestHook?'当前酒馆缺少请求接口，Random 未生效':!m.enabled?'请启用当前聊天随机骰子':random?(preview?'Random · 下一回合骰池已提前准备 · 无辅助请求':'Random · 骰池尚未准备成功'):'本回合复用已锁定骰池，下个玩家回合恢复所选模式';
     if(stats?.phase==='pool')status='本回合固定骰池已注入：'+stats.diceCount+' 枚 · 主模型直接生成正文';
     else if(stats?.phase==='pool-previous')status='本回合已有其他模式结果，下一条玩家消息开始使用 Random';
     else if(stats?.phase==='pool-unavailable')status='骰池不可用：'+(stats.error??'保留待判定事项');
@@ -276,7 +284,7 @@ function register(){if(registered)return;const c=context();if(typeof c?.register
 function make(tag,text,className){const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(className)el.className=className;return el;}
 function currentBatches(c,m){return m.turns.find(t=>t.key===turnKey(c))?.batches??[];}
 function render(){
-  const c=context(),m=read(c);prewarmPool(c,m);renderHistory(c,m);if(!panel)return;panel.enabled.checked=m.enabled;panel.enabled.disabled=!hasChat(c);let support='当前API兼容性未确认';
+  const c=context(),m=read(c),preview=prewarmPool(c,m);renderHistory(c,m,preview);if(!panel)return;panel.enabled.checked=m.enabled;panel.enabled.disabled=!hasChat(c);let support='当前API兼容性未确认';
   try{if(typeof c?.isToolCallingSupported==='function')support=c.isToolCallingSupported()?'Function Calling 已支持':'请开启 Function Calling 或检查API';}catch{}
   panel.status.textContent=effectivePool(c,m)?'Random 本地骰池 | 无需 Function Calling':(registered?'骰子工具已注册':'骰子工具未注册')+' | '+support;
   const batches=c?currentBatches(c,m):[];
@@ -289,7 +297,7 @@ function mount(){
   if(document.getElementById('rpg-engine-panel'))return;
   const host=document.querySelector('#extensions_settings2')||document.querySelector('#extensions_settings');if(!host)return;
   const root=make('section',undefined,'rpg-engine-panel inline-drawer');root.id='rpg-engine-panel';
-  const head=make('div',undefined,'inline-drawer-toggle inline-drawer-header');head.append(make('b','RPG Dice · 通用随机骰子 v1.5.1'),make('div',undefined,'inline-drawer-icon fa-solid fa-circle-chevron-down down'));
+  const head=make('div',undefined,'inline-drawer-toggle inline-drawer-header');head.append(make('b','RPG Dice · 通用随机骰子 v1.6.0'),make('div',undefined,'inline-drawer-icon fa-solid fa-circle-chevron-down down'));
   const body=make('div',undefined,'inline-drawer-content');
   const label=make('label',undefined,'checkbox_label'),enabled=make('input');enabled.type='checkbox';label.append(enabled,make('span','当前聊天启用随机骰子'));
   const status=make('div','','rpg-engine-status'),summary=make('pre','','rpg-engine-summary');
@@ -352,11 +360,29 @@ function mount(){
   });
   forgetAux.addEventListener('click',()=>{rememberCredential('','');fields.key.value='';resetAux();auxNotice='已清除本会话辅助密钥';render();});
   const poolBox=make('div',undefined,'rpg-aux-box'),poolText=make('textarea'),poolStatus=make('div','','rpg-engine-status');
-  poolText.rows=5;poolText.spellcheck=false;poolText.placeholder='D20=24\nD6=12';
-  const poolButtons=make('div',undefined,'rpg-engine-buttons'),savePool=make('button','保存骰池配置','menu_button'),defaultPool=make('button','恢复默认配置','menu_button');
-  for(const b of [savePool,defaultPool])b.type='button';
+  poolText.rows=3;poolText.spellcheck=false;poolText.placeholder='D20=50';
+  const poolButtons=make('div',undefined,'rpg-engine-buttons'),savePool=make('button','保存骰池配置','menu_button'),defaultPool=make('button','恢复默认（50枚D20）','menu_button'),rerollPool=make('button','🎲 重新投骰','menu_button');
+  for(const b of [savePool,defaultPool,rerollPool])b.type='button';
   poolButtons.append(savePool,defaultPool);
-  poolBox.append(make('small','每个新玩家回合独立使用一份提前生成的随机骰池；重生成复用同一份。无需辅助AI与RPG工具，其他扩展不受影响。格式 D20=24：预生成24枚二十面骰，每枚点数1～20；每次1D20判定只取一枚。每行一种，最多500枚。修改配置仅影响尚未绑定的后续回合。'),poolText,poolButtons,poolStatus);
+  const poolPreview=make('pre','','rpg-pool-preview'),lockedDetails=make('details'),lockedPreview=make('pre','','rpg-pool-preview');
+  poolPreview.setAttribute('aria-live','polite');
+  lockedDetails.append(make('summary','查看当前已锁定骰池（重生成复用）'),lockedPreview);
+  const rerollButtons=make('div',undefined,'rpg-engine-buttons');rerollButtons.append(rerollPool);
+  poolBox.append(make('b','骰池配置（面数与数量）'),make('small','D20=50 表示提前生成50枚二十面骰，每枚点数1～20。每次1D20判定只取一枚。可自定义其他面数，每行一种，最多500枚。修改配置仅影响尚未绑定的后续回合。'),poolText,poolButtons,make('b','下一回合骰池 · 实际点数'),poolPreview,rerollButtons,make('small','重新投骰立即替换上方预备点数，无API消耗；已发送回合的固定骰点不变。发送新玩家行动后自动生成下一批。'),poolStatus,lockedDetails);
+  rerollPool.addEventListener('click',async()=>{
+    const called=context();if(!hasChat(called)||panel.rerollBusy)return;
+    panel.rerollBusy=true;rerollPool.disabled=true;
+    try{
+      await service.serial(async()=>{
+        const c=context(),m=read(c);
+        if(c?.chatMetadata!==called.chatMetadata||!poolEnabled(m))throw Error('聊天或模式已切换');
+        const spec=getPoolSpec(m);
+        poolBuffer.reroll(c.chatMetadata,spec);
+        poolNotice='已重新投骰：'+poolSize(spec)+'枚（使用已保存配置）';poolNoticeOwner=c.chatMetadata;
+      });
+    }catch(e){poolNotice=String(e?.message??'重新投骰失败');poolNoticeOwner=called.chatMetadata;}
+    finally{panel.rerollBusy=false;render();}
+  });
   async function savePoolSpec(spec){
     const called=context();if(!hasChat(called))return;
     try{
@@ -378,7 +404,7 @@ function mount(){
   keep.addEventListener('change',()=>savePreference('historyKeep',Number(keep.value)));
   guard.addEventListener('change',()=>savePreference('guardLoop',guard.checked));
   hide.addEventListener('change',()=>savePreference('hideHistory',hide.checked));
-  root.append(head,body);host.append(root);panel={enabled,status,summary,copyCurrent,copyAll,fast,aux,judge,pool,poolBox,poolText,poolStatus,auxBox,auxCredential,legacy,compact,keep,guard,hide,historyStatus};
+  root.append(head,body);host.append(root);panel={enabled,status,summary,copyCurrent,copyAll,fast,aux,judge,pool,poolBox,poolText,poolStatus,poolPreview,rerollPool,lockedDetails,lockedPreview,auxBox,auxCredential,legacy,compact,keep,guard,hide,historyStatus};
   enabled.addEventListener('change',()=>{const called=context(),value=enabled.checked;service.serial(async()=>{try{const c=context();if(!hasChat(c)||c.chatMetadata!==called?.chatMetadata)throw Error('请先打开聊天');await persist(c,{...read(c),enabled:value});}catch(e){globalThis.toastr?.error?.(e.message);render();}});});
   copy.addEventListener('click',()=>copyText(PROMPT));
   copyCurrent.addEventListener('click',()=>{const c=context();if(c)copyText(JSON.stringify(currentBatches(c,read(c)),null,2));});

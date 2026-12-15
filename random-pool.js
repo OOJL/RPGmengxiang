@@ -1,7 +1,9 @@
 import {randomDie,DICE_NOTATION} from './dice.js';
 import {prepareAuxWithoutDice} from './auxiliary.js';
 
-const DEFAULT_POOL=Object.freeze([{"sides":2,"count":6},{"sides":3,"count":6},{"sides":4,"count":8},{"sides":5,"count":6},{"sides":6,"count":12},{"sides":8,"count":12},{"sides":10,"count":12},{"sides":12,"count":8},{"sides":20,"count":24},{"sides":100,"count":6}].map(d=>Object.freeze(d)));
+const DEFAULT_POOL=Object.freeze([{sides:20,count:50}].map(d=>Object.freeze(d)));
+// Recognize only the exact previous factory preset; preserve all other custom configurations.
+const LEGACY_DEFAULT_POOL=Object.freeze([[2,6],[3,6],[4,8],[5,6],[6,12],[8,12],[10,12],[12,8],[20,24],[100,6]].map(([sides,count])=>Object.freeze({sides,count})));
 const POOL_RULES="以上是程序预先生成、固定且仅限当前玩家回合使用的骰池。按照当前世界书与行动确定是否需要随机判定；不需要则全部忽略。每种面数是独立的顺序队列，第一次使用该面数从第1枚开始，后续依次取用；例如2D6必须取接下来的两枚D6并按规则求和。同一判定只使用一次；禁止挑选、跳过、换序、重用、跨面数借用、根据预见的点数改变判定用途、规则、难度或行动。条件判定仅在世界书规定的条件成立时消耗对应骰点。没有对应面数或数量不足时，将该项保留待判定，禁止自行补骰、换骰、调用rpg_roll或使用旧骰池。已经结算过的事项不重复结算；若正在续写同一回合，从已确定的剩余位置取用，不能确定位置则保留待判定。按实际公式计算并更新剧情和状态栏；不在正文显示骰池、原始骰点、逐项投骰记录或内部数据。本条指令仅覆盖本回合随机数获取方式，其余世界书机制保持不变。";
 const POOL_FAIL="当前 Random 模式没有可安全使用的固定骰池。直接结算可确定的行动；必要的随机判定保留待处理，不得编造骰点、使用其他回合骰点或请求投骰工具。";
 
@@ -20,13 +22,16 @@ function validatePoolSpec(spec){
  return normalized.sort((a,b)=>a.sides-b.sides);
 }
 
-function getPoolSpec(m){return validatePoolSpec(m?.poolSpec??DEFAULT_POOL);}
+function getPoolSpec(m){
+ const spec=validatePoolSpec(m?.poolSpec??DEFAULT_POOL);
+ return JSON.stringify(spec)===JSON.stringify(LEGACY_DEFAULT_POOL)?validatePoolSpec(DEFAULT_POOL):spec;
+}
 
 function parsePoolSpec(text){
  const items=String(text??'').trim().split(/[\s,，;；]+/u).filter(Boolean);
  return validatePoolSpec(items.map(item=>{
   const match=/^[dD]?(\d+)[=:：×xX](\d+)$/.exec(item);
-  if(!match)throw Error('请输入 D20=24 格式，每种骰子用换行或逗号分隔');
+  if(!match)throw Error('请输入 D20=50 格式，每种骰子用换行或逗号分隔');
   return {sides:Number(match[1]),count:Number(match[2])};
  }));
 }
@@ -53,21 +58,23 @@ function generatePool(spec,rng=randomDie){
 
 function createPoolBuffer(rng=randomDie){
  const pending=new WeakMap();
- function prepare(owner,spec){
+ function prepare(owner,spec,force=false){
   if(!owner||typeof owner!=='object')throw Error('未打开有效聊天');
   const normalized=validatePoolSpec(spec),signature=JSON.stringify(normalized);
   const current=pending.get(owner);
-  if(current?.signature===signature)return current.pool;
+  if(!force&&current?.signature===signature)return current.pool;
+  // Generate first; an entropy failure leaves the existing unclaimed pool intact.
   const pool=generatePool(normalized,rng);
   pending.set(owner,{signature,pool});
   return pool;
  }
+ function reroll(owner,spec){return prepare(owner,spec,true);}
  function consume(owner,pool){
   if(pending.get(owner)?.pool!==pool)return false;
   pending.delete(owner);return true;
  }
  function clear(owner){if(owner&&typeof owner==='object')pending.delete(owner);}
- return {prepare,consume,clear};
+ return {prepare,reroll,consume,clear};
 }
 
 function getLockedPool(m,key){
@@ -84,9 +91,12 @@ function lockPool(m,key,pool){
  return {...m,turns:old?turns.map(t=>t.key===key?entry:t):[...turns,entry]};
 }
 
-function randomPoolText(pool){
+function formatPoolPreview(pool){
  const checked=validatePool(pool);
- return '[RPG 本回合 Random 预投骰池]\n'+checked.dice.map(d=>'D'+d.sides+': '+d.rolls.join(',')).join('\n')+'\n'+DICE_NOTATION+'\n骰池配置 D20=24 表示24枚独立D20，不是D24，也不是一次24D20判定。上述每个逗号分隔的数字只是一枚骰子的原始点数。\n'+POOL_RULES;
+ return checked.dice.map(d=>'D'+d.sides+': '+d.rolls.join(', ')).join('\n');
+}
+function randomPoolText(pool){
+ return '[RPG 本回合 Random 预投骰池]\n'+formatPoolPreview(pool)+'\n'+DICE_NOTATION+'\n上述每个逗号分隔的数字只是一枚对应面数骰子的原始点数；队列长度不是骰子面数，也不是单次判定的投骰数量。\n'+POOL_RULES;
 }
 
 function prepareRandomPoolRequest(request,pool,parseYaml,kind='pool'){
@@ -110,4 +120,4 @@ function prepareRandomPoolRequest(request,pool,parseYaml,kind='pool'){
  }
  return result;
 }
-export {DEFAULT_POOL,poolEnabled,validatePoolSpec,getPoolSpec,parsePoolSpec,formatPoolSpec,poolSize,validatePool,generatePool,createPoolBuffer,getLockedPool,lockPool,randomPoolText,prepareRandomPoolRequest};
+export {DEFAULT_POOL,poolEnabled,validatePoolSpec,getPoolSpec,parsePoolSpec,formatPoolSpec,poolSize,validatePool,generatePool,createPoolBuffer,getLockedPool,lockPool,formatPoolPreview,randomPoolText,prepareRandomPoolRequest};
