@@ -62,6 +62,7 @@ export function createRollService({context,read,persist,hasChat,turnKey,rng=rand
         const key=turnKey(c);
         requireThat(key!==null&&key===calledTurn,'Player message changed before rolling dice');
         const existing=m.turns.find(t=>t.key===key);
+        requireThat(m.poolMode!==true&&existing?.randomPool==null,'Random pool mode has locked its own dice; no tool rolls are allowed');
         if(singleBatch(m,c)&&args?.batch!==1){
           return JSON.stringify({ok:false,error:'Fast mode accepts only batch 1. Use the already fixed dice; do not invent missing results.',original:existing?.batches??[]});
         }

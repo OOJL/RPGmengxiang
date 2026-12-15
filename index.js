@@ -3,6 +3,7 @@ import {historyPrefs,oldRpgBlocks,prepareRpgRequest} from './history.js';
 import {fastEnabled,hiddenCardIndices,privatizeDiceCard,prepareFastRequest} from './fast.js';
 import {auxEnabled,normalizeAuxConfig,normalizeAuxUrl,validateAuxConfig,selectAuxContext,requestAuxPlan,hasAuxNoDice,markAuxNoDice,prepareAuxWithoutDice} from './auxiliary.js';
 import {JUDGE_SYSTEM,judgeEnabled,parseJudgePlan,getLockedJudgement,lockJudgement,prepareJudgeRequest} from './judge.js';
+import {DEFAULT_POOL,poolEnabled,getPoolSpec,parsePoolSpec,formatPoolSpec,poolSize,createPoolBuffer,getLockedPool,lockPool,prepareRandomPoolRequest} from './random-pool.js';
 
 const KEY='rpg_dice_v1';
 const LEGACY_KEY='rpg_engine_combat_xp_v1';
@@ -11,16 +12,19 @@ const context=()=>globalThis.SillyTavern?.getContext?.();
 const defaults=c=>({enabled:c?.chatMetadata?.[LEGACY_KEY]?.enabled===true,turns:[]});
 const read=(c=context())=>c?.chatMetadata?.[KEY]??defaults(c);
 const hasChat=(c=context())=>Boolean(c?.chatMetadata&&(c.chat?.length||c.chatId||c.groupId));
-function turnKey(c){const chat=c.chat??[];for(let i=chat.length-1;i>=0;i--){const m=chat[i];if(m.is_user)return JSON.stringify([i,m.send_date??'',m.mes??'']);}return null;}
+function turnKey(c){const chat=c?.chat??[];for(let i=chat.length-1;i>=0;i--){const m=chat[i];if(m.is_user&&!m.is_system)return JSON.stringify([i,m.send_date??'',m.mes??'']);}return null;}
 async function persist(c,data){
   if(context()?.chatMetadata!==c.chatMetadata)throw Error('Chat changed during operation');
   const previous=c.chatMetadata[KEY];c.chatMetadata[KEY]=data;
   try{await c.saveMetadata();}catch(e){if(c.chatMetadata[KEY]===data){if(previous===undefined)delete c.chatMetadata[KEY];else c.chatMetadata[KEY]=previous;}throw e;}
   render();
 }
-const effectiveFast=m=>auxEnabled(m)||fastEnabled(m);
+const effectiveFast=m=>poolEnabled(m)||auxEnabled(m)||fastEnabled(m);
+const poolBuffer=createPoolBuffer();
+const poolForTurn=(c,m=read(c))=>getLockedPool(m,turnKey(c));
+const effectivePool=(c,m=read(c))=>poolEnabled(m)||poolForTurn(c,m)!==null;
 const service=createRollService({context,read,persist,hasChat,turnKey,singleBatch:m=>requestHook&&effectiveFast(m)});
-const PROMPT="<RPG dice rules>\n所有需要随机数的游戏机制统一调用rpg_roll；骰子面数与数量依据实际世界书规则。AI负责战斗、属性判定、经验、升级、伤害、吸血、BUFF、装备、状态栏及剧情，插件只生成并记录随机数。\n\n- 默认快速模式：每条玩家消息如需随机判定，只调用一次 rpg_roll，固定 batch=1；同时提交本回合所有预见的骰组（含条件伤害、触发、反击等），按实际条件决定是否生效。仅切换到多阶段模式时才允许后续 batch=2、3 等。\n- 投骰前确定行动、判定用途、目标、骰子面数和数量。每个骰组提交唯一purpose、sides、count；例如第一击命中D20、第一击武器伤害D8、第一击技能伤害D10。\n- 快速模式在投骰前一次声明必要的条件分支骰组，未触发的条件骰作废，禁止用作其他用途。多阶段模式中，确实依赖前序结果的新判定才另开下一批。\n- 必须按purpose及组内顺序使用返回的全部适用骰子。禁止挑选高点数、调换用途、丢弃不利结果、编造骰子、为同一判定改名重投或额外请求备用骰子。未触发条件的预投骰应标记不适用，不得挪作他用。\n- 重生成同一条消息时复用相同批次及用途；插件会返回已有结果。不得通过增加批次、修改用途或更改面数重投已有判定。\n- 装备、技能、道具和经验的骰式统一为静态格式，如8+2d6。调用插件获得两枚D6结果后，由AI按世界书计算8+第一枚+第二枚；不再使用酒馆roll宏。\n- 按原世界书执行全部判定、输出结算结果、剧情和状态栏。快速模式原始骰点仅供AI内部计算，不在正文重复列出骰子数字、工具JSON、骰子卡片或逐项投骰记录；如原有格式要求投骰明细，快速模式只保留行动与最终结果。多阶段模式仍可按原格式展示。\n- 工具报错时先修正调用参数；已有结果必须复用，不得以自编数字代替。\n- 工具返回 ok:true 时立即使用全部适用骰点。replayed:true 表示已有结果。快速模式在收到骰点后必须直接输出正文，不能申请下一批；多阶段模式仅在确实缺少独立新判定时追加批次。\n- 本回合骰点齐全时，结束工具调用，直接输出完整剧情与结算。若工具暂不可用，不得伪造骰点；已有结果仍有效。\n- 快速模式的 [RPG 本回合内部结算数据] 只对本次生成有效，上一回合骰点不进入后续请求。历史剧情、伤害和状态栏照常保留。多阶段模式的 [历史投骰记录] 仅用于回忆。\n- 如果插件因连续重复投骰暂时撤下工具，[本回合已取得骰点] 仍是本回合真实固定骰点，直接用来结算。不得为了获取已经固定的点数再次调用；缺少必要骰点时先结算可确定部分，保留未结算事项。\n- 独立辅助判定模式：若收到 [RPG 本回合内部结算数据]，这些骰点已由插件生成并固定，直接按原规则结算，不再调用 rpg_roll。若收到 [RPG 独立辅助判定：本回合无需投骰]，直接输出正文；若辅助判定不可用且没有骰点，不得伪造。独立模式仍遵守快速模式的静默与条件骰规则。\n- 独立裁判模式：收到 [RPG 本回合锁定裁决] 时，以插件提供的最终命中、伤害、效果、HP、经验、资源等裁决为准，直接演绎并同步状态栏。已裁决事项不得改算、改骰或改变结果；条件未成立的事项不生效，待判定事项不虚构。仅输出剧情及最终状态，不显示内部裁判 JSON 或原始骰点。\n</RPG dice rules>\n";
+const PROMPT="<RPG dice rules>\n所有需要随机数的游戏机制统一调用rpg_roll；骰子面数与数量依据实际世界书规则。AI负责战斗、属性判定、经验、升级、伤害、吸血、BUFF、装备、状态栏及剧情，插件只生成并记录随机数。\n\n- 默认快速模式：每条玩家消息如需随机判定，只调用一次 rpg_roll，固定 batch=1；同时提交本回合所有预见的骰组（含条件伤害、触发、反击等），按实际条件决定是否生效。仅切换到多阶段模式时才允许后续 batch=2、3 等。\n- 投骰前确定行动、判定用途、目标、骰子面数和数量。每个骰组提交唯一purpose、sides、count；例如第一击命中D20、第一击武器伤害D8、第一击技能伤害D10。\n- 快速模式在投骰前一次声明必要的条件分支骰组，未触发的条件骰作废，禁止用作其他用途。多阶段模式中，确实依赖前序结果的新判定才另开下一批。\n- 必须按purpose及组内顺序使用返回的全部适用骰子。禁止挑选高点数、调换用途、丢弃不利结果、编造骰子、为同一判定改名重投或额外请求备用骰子。未触发条件的预投骰应标记不适用，不得挪作他用。\n- 重生成同一条消息时复用相同批次及用途；插件会返回已有结果。不得通过增加批次、修改用途或更改面数重投已有判定。\n- 装备、技能、道具和经验的骰式统一为静态格式，如8+2d6。调用插件获得两枚D6结果后，由AI按世界书计算8+第一枚+第二枚；不再使用酒馆roll宏。\n- 按原世界书执行全部判定、输出结算结果、剧情和状态栏。快速模式原始骰点仅供AI内部计算，不在正文重复列出骰子数字、工具JSON、骰子卡片或逐项投骰记录；如原有格式要求投骰明细，快速模式只保留行动与最终结果。多阶段模式仍可按原格式展示。\n- 工具报错时先修正调用参数；已有结果必须复用，不得以自编数字代替。\n- 工具返回 ok:true 时立即使用全部适用骰点。replayed:true 表示已有结果。快速模式在收到骰点后必须直接输出正文，不能申请下一批；多阶段模式仅在确实缺少独立新判定时追加批次。\n- 本回合骰点齐全时，结束工具调用，直接输出完整剧情与结算。若工具暂不可用，不得伪造骰点；已有结果仍有效。\n- 快速模式的 [RPG 本回合内部结算数据] 只对本次生成有效，上一回合骰点不进入后续请求。历史剧情、伤害和状态栏照常保留。多阶段模式的 [历史投骰记录] 仅用于回忆。\n- 如果插件因连续重复投骰暂时撤下工具，[本回合已取得骰点] 仍是本回合真实固定骰点，直接用来结算。不得为了获取已经固定的点数再次调用；缺少必要骰点时先结算可确定部分，保留未结算事项。\n- 独立辅助判定模式：若收到 [RPG 本回合内部结算数据]，这些骰点已由插件生成并固定，直接按原规则结算，不再调用 rpg_roll。若收到 [RPG 独立辅助判定：本回合无需投骰]，直接输出正文；若辅助判定不可用且没有骰点，不得伪造。独立模式仍遵守快速模式的静默与条件骰规则。\n- 独立裁判模式：收到 [RPG 本回合锁定裁决] 时，以插件提供的最终命中、伤害、效果、HP、经验、资源等裁决为准，直接演绎并同步状态栏。已裁决事项不得改算、改骰或改变结果；条件未成立的事项不生效，待判定事项不虚构。仅输出剧情及最终状态，不显示内部裁判 JSON 或原始骰点。\n- Random 预投骰池模式：收到 [RPG 本回合 Random 预投骰池] 时，优先使用其取用规则，不再调用 rpg_roll，也不使用 roll 宏。根据原世界书判断随机事项，每种面数从首枚按顺序消耗，禁止选择、跳过、重复、换面数或根据已知骰点改动规则和难度；无判定直接忽略，数量不足保留待判定。条件未触发不消耗相关骰点。剧情和状态栏只显示最终结果，不展示骰池或原始骰点。重生成沿用本回合固定池。\n</RPG dice rules>\n";
 const tool={
   name:'rpg_roll',displayName:'RPG：随机投骰',
   description:'通用随机骰子。每个骰组先确定唯一用途purpose、面数sides、数量count；按指定顺序返回真实随机点数，不计算任何RPG规则。每条玩家消息从batch=1开始，依赖前一步的新判定依次增加batch；相同批次必须复用，禁止对同一用途重投、改名重投、挑选点数或交换用途。已有批次不可修改。ok:true 或 replayed:true 后直接采用结果；骰点齐全就停止调用并输出正文，只有缺少新判定时才能调用下一批。',
@@ -32,12 +36,13 @@ const tool={
       count:{type:'integer',description:'该用途所需的骰子数量。',minimum:1,maximum:100}
     },required:['purpose','sides','count']}}
   },required:['batch','dice']},
-  action:args=>{const c=context(),m=read(c);if(auxEnabled(m)&&(hasAuxNoDice(m,turnKey(c))||getLockedJudgement(m,turnKey(c))))return JSON.stringify({ok:false,error:'Independent planner already determined no dice are needed.'});return service.roll(args);},
-  shouldRegister:()=>{const c=context(),m=read(c);return hasChat(c)&&m.enabled&&!(requestHook&&auxEnabled(m)&&(currentBatches(c,m).length||hasAuxNoDice(m,turnKey(c))||getLockedJudgement(m,turnKey(c))));},
+  action:args=>{const c=context(),m=read(c);if(effectivePool(c,m))return JSON.stringify({ok:false,error:'Random pool mode uses the fixed pool only. Do not call rpg_roll.'});if(auxEnabled(m)&&(hasAuxNoDice(m,turnKey(c))||getLockedJudgement(m,turnKey(c))))return JSON.stringify({ok:false,error:'Independent planner already fixed this turn.'});return service.roll(args);},
+  shouldRegister:()=>{const c=context(),m=read(c);return hasChat(c)&&m.enabled&&!effectivePool(c,m)&&!(requestHook&&auxEnabled(m)&&(currentBatches(c,m).length||hasAuxNoDice(m,turnKey(c))||getLockedJudgement(m,turnKey(c))));},
   stealth:false,formatMessage:()=> 'RPG：随机投骰'
 };
 let registered=false,panel=null,listeners=false,requestHook=false,privateHook=false;
 let lastRequest=null,auxNotice='',auxConfigMemory=normalizeAuxConfig(),sessionCredential=null;
+let poolNotice='',poolNoticeOwner=null;
 const auxRuns=new WeakMap();
 let activeAux=null;
 function auxConfig(c=context()){return normalizeAuxConfig(c?.extensionSettings?.[AUX_CONFIG]??auxConfigMemory);}
@@ -61,7 +66,7 @@ function resetAux(c=context()){
 }
 function stillActive(c,key,signal){
   const now=context();
-  return !signal.aborted&&now?.chatMetadata===c.chatMetadata&&hasChat(now)&&turnKey(now)===key&&read(now).enabled&&auxEnabled(read(now));
+  return !signal.aborted&&now?.chatMetadata===c.chatMetadata&&hasChat(now)&&turnKey(now)===key&&read(now).enabled&&auxEnabled(read(now))&&!effectivePool(now,read(now));
 }
 function currentAction(c){const m=[...(c.chat??[])].reverse().find(m=>m.is_user&&!m.is_system);return String(m?.mes??'');}
 function makeAuxRun(c,request,key){
@@ -131,6 +136,47 @@ async function auxiliaryRequest(request,c,parseYaml){
   if(outcome.fallback)return {...prepareFastRequest(request,c.chat??[],currentBatches(c,read(c)),parseYaml),aux:true,phase:'aux-fallback',error:outcome.error};
   return {...prepareAuxWithoutDice(request,parseYaml,'failed'),error:outcome.error};
 }
+// An unassigned next-turn pool stays in memory. Only the claimed pool is persisted.
+function prewarmPool(c=context(),m=read(c)){
+  if(!requestHook||!hasChat(c)||!m.enabled||!poolEnabled(m))return false;
+  try{poolBuffer.prepare(c.chatMetadata,getPoolSpec(m));return true;}
+  catch(e){poolNotice='骰池准备失败：'+String(e?.message??'未知错误');poolNoticeOwner=c.chatMetadata;return false;}
+}
+async function randomPoolRequest(request,c,parseYaml){
+  const key=turnKey(c),m=read(c);
+  if(!request||!Array.isArray(request.messages))return {random:true,phase:'idle'};
+  if(!key||request.json_schema||['quiet','impersonate'].includes(request.type))return prepareRandomPoolRequest(request,null,parseYaml,'background');
+  try{
+    // Honor an existing result even if the user switches to Random mid-turn.
+    const previous=poolForTurn(c,m);
+    if(previous)return {...prepareRandomPoolRequest(request,previous,parseYaml),source:'cached'};
+    const judgement=getLockedJudgement(m,key);
+    if(judgement)return {...prepareJudgeRequest(request,judgement,parseYaml),random:true,phase:'pool-previous',source:'previous-mode'};
+    const batches=currentBatches(c,m);
+    if(batches.length)return {...prepareFastRequest(request,c.chat??[],batches,parseYaml),random:true,phase:'pool-previous',source:'previous-mode'};
+    if(hasAuxNoDice(m,key))return {...prepareAuxWithoutDice(request,parseYaml,'none'),random:true,phase:'pool-previous',source:'previous-mode'};
+    if(request.type==='continue')return prepareRandomPoolRequest(request,null,parseYaml,'background');
+    const owner=c.chatMetadata;
+    const fixed=await service.serial(async()=>{
+      const now=context(),state=read(now);
+      if(now?.chatMetadata!==owner||turnKey(now)!==key||!state.enabled||!poolEnabled(state))return null;
+      const existing=poolForTurn(now,state);
+      if(existing)return existing;
+      const next=poolBuffer.prepare(owner,getPoolSpec(state));
+      const updated=lockPool(state,key,next);
+      // Persist before transmission. If saving fails the next pool is not consumed.
+      if(updated!==state)await persist(now,updated);
+      poolBuffer.consume(owner,next);
+      return getLockedPool(updated,key);
+    });
+    if(context()?.chatMetadata!==owner||turnKey(context())!==key)return {random:true,phase:'cancelled'};
+    if(!fixed)return prepareRandomPoolRequest(request,null,parseYaml,'pool-unavailable');
+    return {...prepareRandomPoolRequest(request,fixed,parseYaml),source:'new'};
+  }catch(e){
+    const stats=prepareRandomPoolRequest(request,null,parseYaml,'pool-unavailable');
+    return {...stats,error:String(e?.message??'骰池准备失败')};
+  }
+}
 async function onRequest(request){
   const c=context();
   if(!hasChat(c)||!read(c).enabled)return;
@@ -141,11 +187,13 @@ async function onRequest(request){
     }
     if(context()?.chatMetadata!==c.chatMetadata)return;
     const m=read(c),key=turnKey(c);
-    const stats=auxEnabled(m)?await auxiliaryRequest(request,c,parseYaml):fastEnabled(m)?prepareFastRequest(request,c.chat??[],currentBatches(c,m),parseYaml):prepareRpgRequest(request,c.chat??[],m,parseYaml);
+    const stats=effectivePool(c,m)?await randomPoolRequest(request,c,parseYaml):auxEnabled(m)?await auxiliaryRequest(request,c,parseYaml):fastEnabled(m)?prepareFastRequest(request,c.chat??[],currentBatches(c,m),parseYaml):prepareRpgRequest(request,c.chat??[],m,parseYaml);
     if(context()?.chatMetadata!==c.chatMetadata||turnKey(context())!==key||stats.phase==='cancelled')return;
-    if(stats.phase==='settling')console.info('[RPG Dice v1.4.0] 已转交本轮骰点并撤下 RPG 工具');
-    else if(stats.phase==='aux-fallback')console.warn('[RPG Dice v1.4.0] 辅助判定失败，使用原快速模式');
-    else if(stats.phase==='fallback')console.warn('[RPG Dice v1.4.0] 工具撤下受限');
+    if(stats.phase==='pool')console.info('[RPG Dice v1.5.0] Random 骰池已注入（'+stats.diceCount+' 枚，无 RPG 工具）');
+    else if(stats.phase==='pool-fallback'||stats.phase==='pool-unavailable')console.warn('[RPG Dice v1.5.0] Random 骰池或工具参数受限');
+    else if(stats.phase==='settling')console.info('[RPG Dice v1.5.0] 已转交本轮骰点并撤下 RPG 工具');
+    else if(stats.phase==='aux-fallback')console.warn('[RPG Dice v1.5.0] 辅助判定失败，使用原快速模式');
+    else if(stats.phase==='fallback')console.warn('[RPG Dice v1.5.0] 工具撤下受限');
     lastRequest={metadata:c.chatMetadata,turn:key,...stats};
     render();
   }catch(e){console.warn('[RPG Dice] Request cleanup skipped:',e);}
@@ -164,17 +212,33 @@ function onToolsPerformed(invocations){
   catch(e){console.warn('[RPG Dice] Private card cleanup skipped:',e);}
 }
 function renderHistory(c,m){
-  const prefs=historyPrefs(m),fast=effectiveFast(m)&&requestHook;
+  const prefs=historyPrefs(m),random=poolEnabled(m),lockedPool=poolForTurn(c,m)!==null,fast=(effectiveFast(m)||lockedPool)&&requestHook;
   const blocks=prefs.compactHistory&&m.enabled?oldRpgBlocks(c?.chat??[],prefs.historyKeep):[];
   const hidden=new Set(m.enabled&&fast?hiddenCardIndices(c?.chat??[]):prefs.hideHistory?blocks.map(b=>b.index):[]);
   for(const el of document.querySelectorAll?.('.mes[mesid]')??[]){
     el.classList.toggle('rpg-dice-old',hidden.has(Number(el.getAttribute('mesid'))));
   }
   if(!panel)return;
-  panel.judge.checked=m.judgeMode===true;panel.judge.disabled=!hasChat(c)||!auxEnabled(m);panel.aux.checked=auxEnabled(m);panel.aux.disabled=!hasChat(c);panel.auxBox.hidden=!auxEnabled(m);panel.fast.checked=fastEnabled(m);panel.fast.disabled=!hasChat(c)||auxEnabled(m);panel.legacy.hidden=effectiveFast(m);panel.compact.checked=prefs.compactHistory;panel.keep.value=String(prefs.historyKeep);
+  panel.pool.checked=random;panel.pool.disabled=!hasChat(c);panel.poolBox.hidden=!random;
+  panel.judge.checked=m.judgeMode===true;panel.judge.disabled=!hasChat(c)||random||!auxEnabled(m);panel.aux.checked=auxEnabled(m);panel.aux.disabled=!hasChat(c)||random;panel.auxBox.hidden=random||!auxEnabled(m);panel.fast.checked=fastEnabled(m);panel.fast.disabled=!hasChat(c)||random||auxEnabled(m);panel.legacy.hidden=effectiveFast(m)||lockedPool;panel.compact.checked=prefs.compactHistory;panel.keep.value=String(prefs.historyKeep);
+  if(random){
+    try{
+      const spec=getPoolSpec(m),formatted=formatPoolSpec(spec);
+      if(panel.poolOwner!==c?.chatMetadata||panel.poolSaved!==formatted){panel.poolText.value=formatted;panel.poolOwner=c?.chatMetadata;panel.poolSaved=formatted;}
+      panel.poolStatus.textContent=(poolNoticeOwner===c?.chatMetadata&&poolNotice?poolNotice+' | ':'')+spec.length+' 种 / '+poolSize(spec)+' 枚骰子 · 点数仅 AI 可见';
+    }catch(e){panel.poolStatus.textContent='骰池配置无效：'+e.message;}
+  }
   panel.guard.checked=prefs.guardLoop;panel.hide.checked=prefs.hideHistory;
   for(const el of [panel.compact,panel.keep,panel.guard,panel.hide])el.disabled=!hasChat(c);
   const stats=lastRequest?.metadata===c?.chatMetadata&&lastRequest?.turn===turnKey(c)?lastRequest:null;
+  if(random||lockedPool){
+    let status=!requestHook?'当前酒馆缺少请求接口，Random 未生效':!m.enabled?'请启用当前聊天随机骰子':random?'Random · 下一回合骰池已提前准备 · 无辅助请求':'本回合复用已锁定骰池，下个玩家回合恢复所选模式';
+    if(stats?.phase==='pool')status='本回合固定骰池已注入：'+stats.diceCount+' 枚 · 主模型直接生成正文';
+    else if(stats?.phase==='pool-previous')status='本回合已有其他模式结果，下一条玩家消息开始使用 Random';
+    else if(stats?.phase==='pool-unavailable')status='骰池不可用：'+(stats.error??'保留待判定事项');
+    else if(stats?.phase==='pool-fallback')status='已处理骰池，但部分自定义工具参数无法移除';
+    panel.historyStatus.textContent=status;return;
+  }
   if(auxEnabled(m)){
     const cfg=auxConfig(c),ready=!!(cfg.url&&cfg.model&&credentialFor(cfg));
     panel.auxCredential.textContent=auxNotice||(ready?'辅助密钥：当前标签会话已配置':'辅助密钥：尚未配置');
@@ -200,7 +264,7 @@ function renderHistory(c,m){
     (stats?' | 上次发送压缩 '+stats.compacted+' 组，去重 '+stats.duplicates+' 组'+(stats.guarded?(stats.removed?'，已撤下 RPG 工具':'，已请求禁止工具调用'):stats.auto?'，已纠正强制工具调用':''):'');
 }
 function savePreference(key,value){
-  const called=context();if(key==='auxMode'||key==='judgeMode')resetAux(called);
+  const called=context();if(key==='auxMode'||key==='judgeMode'||key==='poolMode')resetAux(called);
   return service.serial(async()=>{
     try{
       const c=context();if(!hasChat(c)||c.chatMetadata!==called?.chatMetadata)throw Error('请先打开聊天');
@@ -212,12 +276,12 @@ function register(){if(registered)return;const c=context();if(typeof c?.register
 function make(tag,text,className){const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(className)el.className=className;return el;}
 function currentBatches(c,m){return m.turns.find(t=>t.key===turnKey(c))?.batches??[];}
 function render(){
-  const c=context(),m=read(c);renderHistory(c,m);if(!panel)return;panel.enabled.checked=m.enabled;panel.enabled.disabled=!hasChat(c);let support='当前API兼容性未确认';
+  const c=context(),m=read(c);prewarmPool(c,m);renderHistory(c,m);if(!panel)return;panel.enabled.checked=m.enabled;panel.enabled.disabled=!hasChat(c);let support='当前API兼容性未确认';
   try{if(typeof c?.isToolCallingSupported==='function')support=c.isToolCallingSupported()?'Function Calling 已支持':'请开启 Function Calling 或检查API';}catch{}
-  panel.status.textContent=(registered?'骰子工具已注册':'骰子工具未注册')+' | '+support;
+  panel.status.textContent=effectivePool(c,m)?'Random 本地骰池 | 无需 Function Calling':(registered?'骰子工具已注册':'骰子工具未注册')+' | '+support;
   const batches=c?currentBatches(c,m):[];
   const lines=batches.flatMap(b=>['批次 '+b.batch,...b.dice.map(d=>d.purpose+' | '+d.count+'D'+d.sides+' = ['+d.rolls.join(', ')+']')]);
-  panel.summary.textContent=effectiveFast(m)?'':lines.length?lines.join('\n'):'当前玩家消息暂无骰子记录';
+  panel.summary.textContent=effectiveFast(m)||poolForTurn(c,m)!==null?'':lines.length?lines.join('\n'):'当前玩家消息暂无骰子记录';
   panel.copyCurrent.disabled=!batches.length;panel.copyAll.disabled=!m.turns.length;
 }
 async function copyText(value){try{await navigator.clipboard.writeText(value);globalThis.toastr?.success?.('已复制');}catch{window.prompt('请复制以下内容',value);}}
@@ -225,14 +289,14 @@ function mount(){
   if(document.getElementById('rpg-engine-panel'))return;
   const host=document.querySelector('#extensions_settings2')||document.querySelector('#extensions_settings');if(!host)return;
   const root=make('section',undefined,'rpg-engine-panel inline-drawer');root.id='rpg-engine-panel';
-  const head=make('div',undefined,'inline-drawer-toggle inline-drawer-header');head.append(make('b','RPG Dice · 通用随机骰子 v1.4.0'),make('div',undefined,'inline-drawer-icon fa-solid fa-circle-chevron-down down'));
+  const head=make('div',undefined,'inline-drawer-toggle inline-drawer-header');head.append(make('b','RPG Dice · 通用随机骰子 v1.5.0'),make('div',undefined,'inline-drawer-icon fa-solid fa-circle-chevron-down down'));
   const body=make('div',undefined,'inline-drawer-content');
   const label=make('label',undefined,'checkbox_label'),enabled=make('input');enabled.type='checkbox';label.append(enabled,make('span','当前聊天启用随机骰子'));
   const status=make('div','','rpg-engine-status'),summary=make('pre','','rpg-engine-summary');
   const copy=make('button','复制世界书规则','menu_button'),copyCurrent=make('button','复制当前投骰记录','menu_button'),copyAll=make('button','复制全部投骰记录','menu_button');
   for(const b of [copy,copyCurrent,copyAll])b.type='button';
   const buttons=make('div',undefined,'rpg-engine-buttons');buttons.append(copy,copyCurrent,copyAll);
-  const fast=make('input'),aux=make('input'),judge=make('input'),compact=make('input'),guard=make('input'),hide=make('input'),keep=make('select');
+  const fast=make('input'),aux=make('input'),judge=make('input'),pool=make('input'),compact=make('input'),guard=make('input'),hide=make('input'),keep=make('select');
   function toggle(input,text){input.type='checkbox';const l=make('label',undefined,'checkbox_label');l.append(input,make('span',text));return l;}
   for(let i=0;i<=10;i++){const option=make('option',i===0?'仅保留当前回合完整工具记录':'额外保留最近 '+i+' 个玩家回合');option.value=String(i);keep.append(option);}
   const historyStatus=make('div','','rpg-engine-status'),legacy=make('div');
@@ -287,14 +351,34 @@ function mount(){
     }catch(e){auxNotice=e.message;}finally{testAux.disabled=false;render();}
   });
   forgetAux.addEventListener('click',()=>{rememberCredential('','');fields.key.value='';resetAux();auxNotice='已清除本会话辅助密钥';render();});
-  body.append(label,status,toggle(aux,'独立判定 AI（辅助模型规划，主模型写正文）'),auxBox,toggle(fast,'快速模式（一次批量投骰，仅 AI 可见）'),make('small','关闭独立判定后恢复原快速/多阶段模式。重生成复用内部存档；新回合不再发送旧骰点。'),buttons,legacy,historyStatus);
+  const poolBox=make('div',undefined,'rpg-aux-box'),poolText=make('textarea'),poolStatus=make('div','','rpg-engine-status');
+  poolText.rows=5;poolText.spellcheck=false;poolText.placeholder='D20=24\nD6=12';
+  const poolButtons=make('div',undefined,'rpg-engine-buttons'),savePool=make('button','保存骰池配置','menu_button'),defaultPool=make('button','恢复默认配置','menu_button');
+  for(const b of [savePool,defaultPool])b.type='button';
+  poolButtons.append(savePool,defaultPool);
+  poolBox.append(make('small','每个新玩家回合独立使用一份提前生成的随机骰池；重生成复用同一份。无需辅助AI与RPG工具，其他扩展不受影响。格式 D20=24（面数=数量），每行一种，最多500枚。修改配置仅影响尚未绑定的后续回合。'),poolText,poolButtons,poolStatus);
+  async function savePoolSpec(spec){
+    const called=context();if(!hasChat(called))return;
+    try{
+      await service.serial(async()=>{
+        const c=context();if(c?.chatMetadata!==called.chatMetadata)throw Error('聊天已切换');
+        await persist(c,{...read(c),poolSpec:spec});
+      });
+      poolNotice='配置已保存，下一个新回合生效';poolNoticeOwner=called.chatMetadata;
+    }catch(e){poolNotice=e.message;poolNoticeOwner=called.chatMetadata;}
+    render();
+  }
+  savePool.addEventListener('click',()=>{try{savePoolSpec(parsePoolSpec(poolText.value));}catch(e){poolNotice=e.message;poolNoticeOwner=context()?.chatMetadata;render();}});
+  defaultPool.addEventListener('click',()=>{poolText.value=formatPoolSpec(DEFAULT_POOL);savePoolSpec(parsePoolSpec(poolText.value));});
+  body.append(label,status,toggle(pool,'Random 预投骰池（单次主模型请求，无需辅助 AI）'),poolBox,toggle(aux,'独立判定 AI（辅助模型规划，主模型写正文）'),auxBox,toggle(fast,'快速模式（一次批量投骰，仅 AI 可见）'),make('small','Random 优先于其他模式；关闭后恢复原有选择。重生成复用本回合固定结果；新回合不再发送旧骰点。'),buttons,legacy,historyStatus);
+  pool.addEventListener('change',()=>savePreference('poolMode',pool.checked));
   aux.addEventListener('change',()=>savePreference('auxMode',aux.checked));
   fast.addEventListener('change',()=>savePreference('fastMode',fast.checked));
   compact.addEventListener('change',()=>savePreference('compactHistory',compact.checked));
   keep.addEventListener('change',()=>savePreference('historyKeep',Number(keep.value)));
   guard.addEventListener('change',()=>savePreference('guardLoop',guard.checked));
   hide.addEventListener('change',()=>savePreference('hideHistory',hide.checked));
-  root.append(head,body);host.append(root);panel={enabled,status,summary,copyCurrent,copyAll,fast,aux,judge,auxBox,auxCredential,legacy,compact,keep,guard,hide,historyStatus};
+  root.append(head,body);host.append(root);panel={enabled,status,summary,copyCurrent,copyAll,fast,aux,judge,pool,poolBox,poolText,poolStatus,auxBox,auxCredential,legacy,compact,keep,guard,hide,historyStatus};
   enabled.addEventListener('change',()=>{const called=context(),value=enabled.checked;service.serial(async()=>{try{const c=context();if(!hasChat(c)||c.chatMetadata!==called?.chatMetadata)throw Error('请先打开聊天');await persist(c,{...read(c),enabled:value});}catch(e){globalThis.toastr?.error?.(e.message);render();}});});
   copy.addEventListener('click',()=>copyText(PROMPT));
   copyCurrent.addEventListener('click',()=>{const c=context();if(c)copyText(JSON.stringify(currentBatches(c,read(c)),null,2));});

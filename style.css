@@ -5,3 +5,5 @@
 .rpg-engine-panel [hidden]{display:none!important}
 
 .rpg-aux-box{border:1px solid var(--SmartThemeBorderColor);border-radius:6px;padding:.6em;margin:.4em 0}.rpg-aux-field{display:flex;flex-direction:column;gap:.2em;margin:.5em 0}.rpg-aux-field input,.rpg-aux-field textarea{width:100%;box-sizing:border-box}.rpg-aux-box .rpg-engine-buttons{margin:.5em 0}
+
+.rpg-aux-box textarea{width:100%;box-sizing:border-box;resize:vertical}
