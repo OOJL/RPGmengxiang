@@ -1,1 +1,1 @@
-{"display_name":"RPG Engine - Combat, XP & Checks","loading_order":50,"requires":[],"optional":[],"js":"index.js","css":"style.css","author":"RPG Engine","version":"0.2.0","auto_update":false}
+{"display_name":"RPG Dice - Universal Random Dice","loading_order":50,"requires":[],"optional":[],"js":"index.js","css":"style.css","author":"RPG Engine","version":"1.0.0","auto_update":false}

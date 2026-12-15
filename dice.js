@@ -1,0 +1,75 @@
+// Pure random dice tool. No RPG rules, network requests or game-state changes.
+function requireThat(ok,message){if(!ok)throw new Error(message);}
+
+function integer(value,name,min,max){requireThat(Number.isInteger(value)&&value>=min&&value<=max,`${name} must be an integer in [${min}, ${max}]`);return value;}
+
+export function randomDie(sides,entropy=globalThis.crypto){
+  integer(sides,'sides',1,1000000);
+  requireThat(typeof entropy?.getRandomValues==='function','Secure random source is unavailable');
+  const value=new Uint32Array(1);
+  const limit=Math.floor(4294967296/sides)*sides;
+  do{entropy.getRandomValues(value);}while(value[0]>=limit);
+  return value[0]%sides+1;
+}
+
+export function normalizeRequest(args){
+  const batch=integer(args?.batch,'batch',1,32);
+  requireThat(Array.isArray(args.dice)&&args.dice.length>=1&&args.dice.length<=40,'dice must contain 1-40 groups');
+  const seen=new Set();
+  const dice=args.dice.map((item,i)=>{
+    requireThat(typeof item?.purpose==='string','Every dice group needs a purpose');
+    const purpose=item.purpose.trim();
+    requireThat(purpose.length>0&&purpose.length<=160,'purpose must contain 1-160 characters');
+    requireThat(!seen.has(purpose),`Duplicate purpose: ${purpose}`);
+    seen.add(purpose);
+    return {purpose,sides:integer(item.sides,`dice[${i}].sides`,1,1000000),count:integer(item.count,`dice[${i}].count`,1,100)};
+  });
+  requireThat(dice.reduce((n,d)=>n+d.count,0)<=200,'At most 200 dice per batch');
+  return {batch,dice};
+}
+
+export function rollBatch(batches,args,rng=randomDie){
+  const req=normalizeRequest(args);
+  const old=batches.find(b=>b.batch===req.batch);
+  if(old){
+    const previous=old.dice.map(({purpose,sides,count})=>({purpose,sides,count}));
+    if(JSON.stringify(previous)!==JSON.stringify(req.dice)){
+      return {changed:false,batches,result:{ok:false,error:'This batch is already fixed. Replay the original purposes, sides and counts; no new dice were rolled.',original:old}};
+    }
+    return {changed:false,batches,result:{ok:true,...old,replayed:true}};
+  }
+  requireThat(req.batch===batches.length+1,'Start at batch 1 and use consecutive batch numbers');
+  const used=new Set(batches.flatMap(b=>b.dice.map(d=>d.purpose)));
+  for(const d of req.dice)requireThat(!used.has(d.purpose),`Purpose already rolled in this message: ${d.purpose}`);
+  const total=batches.flatMap(b=>b.dice).reduce((n,d)=>n+d.count,0)+req.dice.reduce((n,d)=>n+d.count,0);
+  requireThat(total<=500,'At most 500 dice per user message');
+  const dice=req.dice.map(d=>({...d,rolls:Array.from({length:d.count},()=>integer(rng(d.sides),'random result',1,d.sides))}));
+  const record={batch:req.batch,dice};
+  return {changed:true,batches:[...batches,record],result:{ok:true,...record,replayed:false}};
+}
+
+export function createRollService({context,read,persist,hasChat,turnKey,rng=randomDie}){
+  let tail=Promise.resolve();
+  function serial(fn){const p=tail.then(fn,fn);tail=p.catch(()=>{});return p;}
+  function roll(args){
+    const called=context();
+    return serial(async()=>{
+      try{
+        const c=context();
+        requireThat(c&&c.chatMetadata===called?.chatMetadata&&hasChat(c),'No active chat / chat changed');
+        const m=read(c);
+        requireThat(m.enabled,'Enable RPG Dice for this chat first');
+        const key=turnKey(c);
+        requireThat(key!==null,'Send a player message before rolling dice');
+        const existing=m.turns.find(t=>t.key===key);
+        const outcome=rollBatch(existing?.batches??[],args,rng);
+        if(!outcome.changed)return JSON.stringify(outcome.result);
+        const entry={key,batches:outcome.batches};
+        const turns=existing?m.turns.map(t=>t.key===key?entry:t):[...m.turns,entry];
+        await persist(c,{...m,turns});
+        return JSON.stringify(outcome.result);
+      }catch(e){return JSON.stringify({ok:false,error:e instanceof Error?e.message:String(e)});}
+    });
+  }
+  return {roll,serial};
+}

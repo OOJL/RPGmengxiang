@@ -1,23 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-const key='rpg_engine_combat_xp_v1';
-const tools=new Map();let saves=0;
-const mock={chat:[{is_user:true,mes:'攻击',send_date:'t1'}],chatMetadata:{[key]:{enabled:true,state:{version:1,player:null,encounter:null},undo:null,cache:null,lastRound:null}},registerFunctionTool(t){tools.set(t.name,t);},async saveMetadata(){saves++;},isToolCallingSupported(){return true;}};
-globalThis.SillyTavern={getContext:()=>mock};
-globalThis.document={readyState:'complete',getElementById:()=>null,querySelector:()=>null};
+const tools=new Map(),key='rpg_dice_v1',legacy='rpg_engine_combat_xp_v1';
+let saves=0;
+const old={enabled:true,state:{player:{hp:99}}};
+const c={chat:[{is_user:true,mes:'攻击',send_date:'1'}],chatMetadata:{[legacy]:old},registerFunctionTool(t){tools.set(t.name,t)},async saveMetadata(){saves++}};
+globalThis.SillyTavern={getContext:()=>c};globalThis.document={readyState:'complete',getElementById:()=>null,querySelector:()=>null};
 await import('./index.js');
-const invoke=async(name,args={})=>JSON.parse(await tools.get(name).action(args));
-const stats={strength:10,intelligence:2,charisma:1,agility:20,ac:10,constitution:10};
-const player={name:'Player',level:1,stats,hp:100,max_hp:100,xp:24};
-const enemy={id:'e',name:'Enemy',level:1,rank:'normal',stats:{...stats,agility:0,ac:0},hp:1,max_hp:1};
-test('ST adapter: registration, persistence, replay, no duplicate rewards, independent chats',async()=>{
- assert.equal(tools.size,7);assert.equal(tools.get('rpg_round').shouldRegister(),true);
- let r=await invoke('rpg_begin',{encounter_id:'battle',player,enemies:[enemy]});assert.equal(r.ok,true);assert.equal(saves,1);
- const plan={encounter_id:'battle',round:1,actions:[{actor:'player',kind:'attack',label:'Sword',targets:['e'],weapon:'1'},{actor:'e',kind:'attack',label:'Counter',targets:['player'],weapon:'1'}]};
- r=await invoke('rpg_round',plan);assert.equal(r.ok,true);assert.equal(r.player.level,2);assert.equal(r.encounter.status,'won');assert.equal(saves,2);const xp=r.player.xp;
- r=await invoke('rpg_round',plan);assert.equal(r.replayed,true);assert.equal(r.player.xp,xp);assert.equal(saves,2);
- r=await invoke('rpg_round',{...plan,round:2});assert.equal(r.replayed,true);assert.equal(saves,2);
- mock.chat.push({is_user:true,mes:'提升力量',send_date:'t2'});r=await invoke('rpg_allocate',{stat:'strength',points:1});assert.equal(r.ok,true);assert.equal(r.player.stats.strength,11);assert.equal(saves,3);
- r=await invoke('rpg_allocate',{stat:'strength',points:1});assert.equal(r.replayed,true);assert.equal(saves,3);
- const previous=mock.chatMetadata;mock.chatMetadata={};assert.equal(tools.get('rpg_round').shouldRegister(),false);r=await invoke('rpg_inspect');assert.equal(r.player,null);r=await invoke('rpg_begin',{encounter_id:'new',player,enemies:[enemy]});assert.equal(r.ok,false);assert.equal(saves,3);mock.chatMetadata=previous;
+test('only dice registered, migration, persistence, replay, old state unchanged',async()=>{
+ assert.deepEqual([...tools.keys()],['rpg_roll']);const t=tools.get('rpg_roll');assert.equal(t.shouldRegister(),true);
+ const a={batch:1,dice:[{purpose:'命中',sides:20,count:1}]};const x=JSON.parse(await t.action(a));assert.equal(x.ok,true);assert.equal(saves,1);assert.ok(x.dice[0].rolls[0]>=1&&x.dice[0].rolls[0]<=20);assert.equal(c.chatMetadata[legacy],old);assert.equal(old.state.player.hp,99);
+ const replay=JSON.parse(await t.action(a));assert.equal(replay.replayed,true);assert.deepEqual(x.dice,replay.dice);assert.equal(saves,1);
+ c.chat.push({is_user:true,mes:'新行动',send_date:'2'});assert.equal(JSON.parse(await t.action(a)).replayed,false);assert.equal(c.chatMetadata[key].turns.length,2);
+ c.chatMetadata={};assert.equal(t.shouldRegister(),false);assert.equal(JSON.parse(await t.action(a)).ok,false);
 });
