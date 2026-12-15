@@ -1,4 +1,4 @@
-import {normalizeRequest} from './dice.js';
+import {normalizeRequest,DICE_NOTATION} from './dice.js';
 import {stripRpgPairs} from './fast.js';
 import {addExclusions} from './history.js';
 
@@ -77,7 +77,7 @@ function selectAuxContext(messages,raw,action){
  selected.sort((a,b)=>a.i-b.i);
  const actionText=clipText(String(action??''),16000);
  const text=JSON.stringify({currentAction:actionText,additionalRules:cfg.rules,context:selected.map(({role,text})=>({role,text}))});
- return {messages:[{role:'system',content:AUX_SYSTEM},{role:'user',content:text}],contextChars:selected.reduce((n,m)=>n+m.text.length,0),sentChars:text.length+AUX_SYSTEM.length,truncated:clipped||(!cfg.fullContext&&recent.length<dialogue.length)||actionText.length<String(action??'').length};
+ return {messages:[{role:'system',content:AUX_SYSTEM+'\n'+DICE_NOTATION},{role:'user',content:text}],contextChars:selected.reduce((n,m)=>n+m.text.length,0),sentChars:text.length+AUX_SYSTEM.length,truncated:clipped||(!cfg.fullContext&&recent.length<dialogue.length)||actionText.length<String(action??'').length};
 }
 
 function parseAuxPlan(raw){

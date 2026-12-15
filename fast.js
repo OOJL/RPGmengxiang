@@ -1,4 +1,5 @@
 import {parseRpgResult,addExclusions} from './history.js';
+import {DICE_NOTATION} from './dice.js';
 
 const FAST_PLAN="本回合使用快速模式：如果需要随机判定，仅一次调用 rpg_roll，batch=1。预先确定用途、面数及数量，将命中、条件成立才生效的伤害/效果、反击、奖励等本回合可预见的必要骰组一并提交。不得为同一用途准备多个备选结果；未触发条件的骰点作废，不得挪用。无须投骰时直接输出正文。收到骰点后直接结算，不再申请骰子。";
 const FAST_SETTLE="以下为插件已经固定、仅供本次生成使用的真实骰点。按用途和顺序执行原世界书全部适用规则；条件未成立的骰点作废。直接输出剧情、最终判定和状态栏，不展示原始骰点、工具JSON或逐项投骰记录。确实缺少必要骰点时保留该事项待判定，不得编造、重投或将其他骰点挪用。";
@@ -91,11 +92,11 @@ function stripRpgPairs(messages,keepIds=new Set()){
 
 function fastToolDefinition(t){
   const parameters=t.function.parameters??{},properties=parameters.properties??{};
-  return {...t,function:{...t.function,description:FAST_PLAN+' '+t.function.description,parameters:{...parameters,properties:{...properties,batch:{...properties.batch,minimum:1,maximum:1,description:'快速模式固定 batch=1。'}}}}};
+  return {...t,function:{...t.function,description:FAST_PLAN+' '+DICE_NOTATION+' '+t.function.description,parameters:{...parameters,properties:{...properties,batch:{...properties.batch,minimum:1,maximum:1,description:'快速模式固定 batch=1。'}}}}};
 }
 
 function fastResults(batches){
-  return '[RPG 本回合内部结算数据]\n'+batches.map(b=>'B'+b.batch+' '+b.dice.map(d=>d.purpose.replace(/\s+/g,' ').trim()+': '+d.count+'D'+d.sides+'='+d.rolls.join(',')).join('；')).join('\n')+'\n'+FAST_SETTLE;
+  return '[RPG 本回合内部结算数据]\n'+batches.map(b=>'B'+b.batch+' '+b.dice.map(d=>d.purpose.replace(/\s+/g,' ').trim()+': '+d.count+'D'+d.sides+'='+d.rolls.join(',')).join('；')).join('\n')+'\n'+DICE_NOTATION+'\n'+FAST_SETTLE;
 }
 
 function prepareFastRequest(request,chat,batches,parseYaml){

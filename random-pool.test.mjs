@@ -84,3 +84,12 @@ test('roll service blocks stale tool calls in Random mode and on locked turn aft
  assert.equal(JSON.parse(await service.roll(args)).ok,false);assert.equal(draws,0);
  c.turn='two';assert.equal(JSON.parse(await service.roll(args)).ok,true);assert.equal(draws,1);
 });
+
+test('D20=24 is a queue of 24 individual D20 faces, never a D24',()=>{
+ let count=0;const pool=generatePool(parsePoolSpec('D20=24'),s=>{assert.equal(s,20);return 1+(count++%20);});
+ assert.equal(count,24);assert.equal(pool.dice[0].rolls.length,24);
+ assert.ok(pool.dice[0].rolls.every(n=>Number.isInteger(n)&&n>=1&&n<=20));
+ assert.throws(()=>validatePool({version:1,dice:[{sides:20,count:1,rolls:[21]}]}));
+ const text=randomPoolText(pool);assert.match(text,/1D20 = 一次二十面骰/);assert.match(text,/24枚独立D20/);
+ assert.match(text,/绝不截断最终值为20/);
+});

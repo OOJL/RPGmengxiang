@@ -1,4 +1,4 @@
-import {randomDie} from './dice.js';
+import {randomDie,DICE_NOTATION} from './dice.js';
 import {prepareAuxWithoutDice} from './auxiliary.js';
 
 const DEFAULT_POOL=Object.freeze([{"sides":2,"count":6},{"sides":3,"count":6},{"sides":4,"count":8},{"sides":5,"count":6},{"sides":6,"count":12},{"sides":8,"count":12},{"sides":10,"count":12},{"sides":12,"count":8},{"sides":20,"count":24},{"sides":100,"count":6}].map(d=>Object.freeze(d)));
@@ -86,7 +86,7 @@ function lockPool(m,key,pool){
 
 function randomPoolText(pool){
  const checked=validatePool(pool);
- return '[RPG 本回合 Random 预投骰池]\n'+checked.dice.map(d=>'D'+d.sides+': '+d.rolls.join(',')).join('\n')+'\n'+POOL_RULES;
+ return '[RPG 本回合 Random 预投骰池]\n'+checked.dice.map(d=>'D'+d.sides+': '+d.rolls.join(',')).join('\n')+'\n'+DICE_NOTATION+'\n骰池配置 D20=24 表示24枚独立D20，不是D24，也不是一次24D20判定。上述每个逗号分隔的数字只是一枚骰子的原始点数。\n'+POOL_RULES;
 }
 
 function prepareRandomPoolRequest(request,pool,parseYaml,kind='pool'){

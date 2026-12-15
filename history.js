@@ -1,4 +1,5 @@
 // Request-only RPG history compression. Never modifies saved chat or dice metadata.
+import {DICE_NOTATION} from './dice.js';
 function parseRpgResult(value) {
   try {
     const r=typeof value==='string'?JSON.parse(value):value;
@@ -171,7 +172,7 @@ function prepareRpgRequest(request,chat,prefs,parseYaml){
       }
       // Keep the instruction close to the current results, but do not add a new user turn to the saved chat.
       const lastLive=result.messages.findLastIndex(m=>m?.role==='assistant'&&typeof m.content==='string'&&m.content.startsWith('[本回合已取得骰点]'));
-      if(lastLive>=0)result.messages[lastLive]={...result.messages[lastLive],content:result.messages[lastLive].content+'\n本回合上述骰点已固定。直接按世界书结算并输出剧情及状态栏；若有尚未取得的必要骰点，先输出可确定部分并保留未结算事项，不得编造或重投。'};
+      if(lastLive>=0)result.messages[lastLive]={...result.messages[lastLive],content:result.messages[lastLive].content+'\n'+DICE_NOTATION+'\n本回合上述骰点已固定。直接按世界书结算并输出剧情及状态栏；若有尚未取得的必要骰点，先输出可确定部分并保留未结算事项，不得编造或重投。'};
       guarded=true;removed=true;
     }else if(onlyRpg){
       request.tool_choice='none';guarded=true;

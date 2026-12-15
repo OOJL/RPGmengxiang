@@ -3,6 +3,8 @@ function requireThat(ok,message){if(!ok)throw new Error(message);}
 
 function integer(value,name,min,max){requireThat(Number.isInteger(value)&&value>=min&&value<=max,`${name} must be an integer in [${min}, ${max}]`);return value;}
 
+export const DICE_NOTATION="骰式严格解释：nDs 表示独立投掷 n 枚 s 面骰，每枚原始骰点是 1 至 s 的整数（含端点）。1D20 = 一次二十面骰，原始点数只能是 1～20；每项规定为 1D20 的命中、属性检定或其他判定只消耗一枚 D20，不得将多枚 D20 求和、取最大或把加成当作原始骰点。2D20 才是两枚 D20，只有世界书明确要求时才使用相应多骰规则。属性修正、难度、最终判定值、伤害与经验属于公式结算，可按实际规则超过20；绝不截断最终值为20。";
+
 export function randomDie(sides,entropy=globalThis.crypto){
   integer(sides,'sides',1,1000000);
   requireThat(typeof entropy?.getRandomValues==='function','Secure random source is unavailable');
@@ -36,6 +38,8 @@ export function rollBatch(batches,args,rng=randomDie){
     if(JSON.stringify(previous)!==JSON.stringify(req.dice)){
       return {changed:false,batches,result:{ok:false,error:'This batch is already fixed. Replay the original purposes, sides and counts; no new dice were rolled.',original:old}};
     }
+    // Corrupt or out-of-range stored faces must never be silently replayed or rerolled.
+    requireThat(old.dice.every(d=>Array.isArray(d.rolls)&&d.rolls.length===d.count&&d.rolls.every(n=>Number.isInteger(n)&&n>=1&&n<=d.sides)),'Stored dice are invalid: each face must be an integer from 1 to sides');
     return {changed:false,batches,result:{ok:true,...old,replayed:true}};
   }
   requireThat(req.batch===batches.length+1,'Start at batch 1 and use consecutive batch numbers');
