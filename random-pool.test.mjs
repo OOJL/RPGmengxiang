@@ -5,8 +5,13 @@ import {createRollService} from './dice.js';
 const spec=[{sides:6,count:2},{sides:20,count:1}];
 const sample={version:1,dice:[{sides:6,count:2,rolls:[1,6]},{sides:20,count:1,rolls:[18]}]};
 const rpg={type:'function',function:{name:'rpg_roll'}},other={type:'function',function:{name:'world'}};
-test('opt-in defaults and configurable dice',()=>{
- assert.equal(poolEnabled({}),false);assert.equal(poolEnabled({poolMode:true}),true);
+test('Random is the default; explicit preferences and configurable dice are retained',()=>{
+ assert.equal(poolEnabled({}),true);assert.equal(poolEnabled(undefined),true);
+ assert.equal(poolEnabled({poolMode:true}),true);assert.equal(poolEnabled({poolMode:false}),false);
+ assert.equal(poolEnabled({auxMode:true}),false);assert.equal(poolEnabled({fastMode:false}),false);
+ assert.equal(poolEnabled({fastMode:true,auxMode:false}),true);
+ assert.equal(poolEnabled({poolMode:true,auxMode:true,fastMode:false}),true);
+ assert.equal(poolEnabled({poolMode:false,fastMode:true}),false);
  assert.equal(poolSize(DEFAULT_POOL),50);assert.deepEqual(getPoolSpec({}),[{sides:20,count:50}]);
  assert.deepEqual(parsePoolSpec('D20=1, d6:2'),spec);
  assert.deepEqual(parsePoolSpec(formatPoolSpec(DEFAULT_POOL)),getPoolSpec({}));
@@ -76,7 +81,7 @@ test('unavailable pool does not enable RPG tools or invent dice',()=>{
  const stats=prepareRandomPoolRequest(req,null);assert.equal(stats.phase,'pool-unavailable');assert.equal(req.tools,undefined);assert.match(req.messages.at(-1).content,/不得编造骰点/);
 });
 test('roll service blocks stale tool calls in Random mode and on locked turn after mode switch',async()=>{
- const c={chatMetadata:{m:{enabled:true,poolMode:true,turns:[]}},turn:'one'};let draws=0;
+ const c={chatMetadata:{m:{enabled:true,turns:[]}},turn:'one'};let draws=0;
  const service=createRollService({context:()=>c,read:c=>c.chatMetadata.m,persist:async(c,m)=>{c.chatMetadata.m=m},hasChat:()=>true,turnKey:c=>c.turn,rng:()=>++draws});
  const args={batch:1,dice:[{purpose:'命中',sides:20,count:1}]};
  assert.equal(JSON.parse(await service.roll(args)).ok,false);

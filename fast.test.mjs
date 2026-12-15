@@ -58,7 +58,7 @@ test('quiet request never injects current dice',()=>{
  const req={type:'quiet',messages:[{role:'user',content:'摘要'}],tools:[]};prepareFastRequest(req,[user],[batch]);assert.equal(req.messages.length,1);
 });
 test('fast service cannot roll a second batch, but existing first batch stays fixed',async()=>{
- const c={chatMetadata:{m:{enabled:true,turns:[]}},turn:'one'};let draws=0;
+ const c={chatMetadata:{m:{enabled:true,poolMode:false,turns:[]}},turn:'one'};let draws=0;
  const service=createRollService({context:()=>c,read:c=>c.chatMetadata.m,persist:async(c,m)=>{c.chatMetadata.m=m},hasChat:()=>true,turnKey:c=>c.turn,rng:()=>++draws,singleBatch:()=>true});
  const a={batch:1,dice:[{purpose:'命中',sides:20,count:1}]};
  assert.equal(JSON.parse(await service.roll(a)).ok,true);

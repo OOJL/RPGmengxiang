@@ -9,12 +9,16 @@ const KEY='rpg_dice_v1';
 const LEGACY_KEY='rpg_engine_combat_xp_v1';
 const AUX_CONFIG='rpg_dice_aux_v1',AUX_SESSION='rpg_dice_aux_session_v1';
 const context=()=>globalThis.SillyTavern?.getContext?.();
-const defaults=c=>({enabled:c?.chatMetadata?.[LEGACY_KEY]?.enabled===true,turns:[]});
-const read=(c=context())=>c?.chatMetadata?.[KEY]??defaults(c);
+const defaults=c=>({enabled:c?.chatMetadata?.[LEGACY_KEY]?.enabled===true,poolMode:true,turns:[]});
+const read=(c=context())=>{
+  const m=c?.chatMetadata?.[KEY]??defaults(c);
+  return typeof m.poolMode==='boolean'?m:{...m,poolMode:poolEnabled(m)};
+};
 const hasChat=(c=context())=>Boolean(c?.chatMetadata&&(c.chat?.length||c.chatId||c.groupId));
 function turnKey(c){const chat=c?.chat??[];for(let i=chat.length-1;i>=0;i--){const m=chat[i];if(m.is_user&&!m.is_system)return JSON.stringify([i,m.send_date??'',m.mes??'']);}return null;}
 async function persist(c,data){
   if(context()?.chatMetadata!==c.chatMetadata)throw Error('Chat changed during operation');
+  data=typeof data.poolMode==='boolean'?data:{...data,poolMode:poolEnabled(data)};
   const previous=c.chatMetadata[KEY];c.chatMetadata[KEY]=data;
   try{await c.saveMetadata();}catch(e){if(c.chatMetadata[KEY]===data){if(previous===undefined)delete c.chatMetadata[KEY];else c.chatMetadata[KEY]=previous;}throw e;}
   render();
@@ -24,7 +28,21 @@ const poolBuffer=createPoolBuffer();
 const poolForTurn=(c,m=read(c))=>getLockedPool(m,turnKey(c));
 const effectivePool=(c,m=read(c))=>poolEnabled(m)||poolForTurn(c,m)!==null;
 const service=createRollService({context,read,persist,hasChat,turnKey,singleBatch:m=>requestHook&&effectiveFast(m)});
-const PROMPT="<RPG dice rules>\n所有需要随机数的游戏机制按当前插件模式取得真实骰点；工具模式调用 rpg_roll，Random 模式顺序使用本回合骰池，独立辅助/裁判模式使用插件转交的固定数据。骰子面数与数量依据实际世界书规则。AI负责剧情和适用的规则结算，独立裁判模式由插件执行公式。\n\n- 骰式严格解释：nDs 表示独立投掷 n 枚 s 面骰，每枚原始骰点是 1 至 s 的整数（含端点）。1D20 = 一次二十面骰，原始点数只能是 1～20；每项规定为 1D20 的命中、属性检定或其他判定只消耗一枚 D20，不得将多枚 D20 求和、取最大或把加成当作原始骰点。2D20 才是两枚 D20，只有世界书明确要求时才使用相应多骰规则。属性修正、难度、最终判定值、伤害与经验属于公式结算，可按实际规则超过20；绝不截断最终值为20。\n\n- 默认快速模式：每条玩家消息如需随机判定，只调用一次 rpg_roll，固定 batch=1；同时提交本回合所有预见的骰组（含条件伤害、触发、反击等），按实际条件决定是否生效。仅切换到多阶段模式时才允许后续 batch=2、3 等。\n- 投骰前确定行动、判定用途、目标、骰子面数和数量。每个骰组提交唯一purpose、sides、count；例如第一击命中D20、第一击武器伤害D8、第一击技能伤害D10。\n- 快速模式在投骰前一次声明必要的条件分支骰组，未触发的条件骰作废，禁止用作其他用途。多阶段模式中，确实依赖前序结果的新判定才另开下一批。\n- 必须按purpose及组内顺序使用返回的全部适用骰子。禁止挑选高点数、调换用途、丢弃不利结果、编造骰子、为同一判定改名重投或额外请求备用骰子。未触发条件的预投骰应标记不适用，不得挪作他用。\n- 重生成同一条消息时复用相同批次及用途；插件会返回已有结果。不得通过增加批次、修改用途或更改面数重投已有判定。\n- 装备、技能、道具和经验的骰式统一为静态格式，如8+2d6。调用插件获得两枚D6结果后，由AI按世界书计算8+第一枚+第二枚；不再使用酒馆roll宏。\n- 按原世界书执行全部判定、输出结算结果、剧情和状态栏。快速模式原始骰点仅供AI内部计算，不在正文重复列出骰子数字、工具JSON、骰子卡片或逐项投骰记录；如原有格式要求投骰明细，快速模式只保留行动与最终结果。多阶段模式仍可按原格式展示。\n- 工具报错时先修正调用参数；已有结果必须复用，不得以自编数字代替。\n- 工具返回 ok:true 时立即使用全部适用骰点。replayed:true 表示已有结果。快速模式在收到骰点后必须直接输出正文，不能申请下一批；多阶段模式仅在确实缺少独立新判定时追加批次。\n- 本回合骰点齐全时，结束工具调用，直接输出完整剧情与结算。若工具暂不可用，不得伪造骰点；已有结果仍有效。\n- 快速模式的 [RPG 本回合内部结算数据] 只对本次生成有效，上一回合骰点不进入后续请求。历史剧情、伤害和状态栏照常保留。多阶段模式的 [历史投骰记录] 仅用于回忆。\n- 如果插件因连续重复投骰暂时撤下工具，[本回合已取得骰点] 仍是本回合真实固定骰点，直接用来结算。不得为了获取已经固定的点数再次调用；缺少必要骰点时先结算可确定部分，保留未结算事项。\n- 独立辅助判定模式：若收到 [RPG 本回合内部结算数据]，这些骰点已由插件生成并固定，直接按原规则结算，不再调用 rpg_roll。若收到 [RPG 独立辅助判定：本回合无需投骰]，直接输出正文；若辅助判定不可用且没有骰点，不得伪造。独立模式仍遵守快速模式的静默与条件骰规则。\n- 独立裁判模式：收到 [RPG 本回合锁定裁决] 时，以插件提供的最终命中、伤害、效果、HP、经验、资源等裁决为准，直接演绎并同步状态栏。已裁决事项不得改算、改骰或改变结果；条件未成立的事项不生效，待判定事项不虚构。仅输出剧情及最终状态，不显示内部裁判 JSON 或原始骰点。\n- Random 预投骰池模式：收到 [RPG 本回合 Random 预投骰池] 时，优先使用其取用规则，不再调用 rpg_roll，也不使用 roll 宏。根据原世界书判断随机事项，每种面数从首枚按顺序消耗，禁止选择、跳过、重复、换面数或根据已知骰点改动规则和难度；无判定直接忽略，数量不足保留待判定。条件未触发不消耗相关骰点。剧情和状态栏只显示最终结果，不展示骰池或原始骰点。重生成沿用本回合固定池。\n</RPG dice rules>\n";
+// Materialize the effective default for existing enabled chats so other scripts
+// reading chatMetadata directly see the same mode as the plugin UI.
+const modeMigrations=new WeakSet();
+function ensureSavedMode(c,m){
+  if(!hasChat(c)||!m.enabled||typeof c.chatMetadata[KEY]?.poolMode==='boolean')return;
+  const owner=c.chatMetadata;
+  if(modeMigrations.has(owner))return;
+  modeMigrations.add(owner);
+  service.serial(async()=>{
+    const now=context();
+    if(now?.chatMetadata!==owner||!hasChat(now)||!read(now).enabled||typeof owner[KEY]?.poolMode==='boolean')return;
+    await persist(now,read(now));
+  }).catch(e=>console.warn('[RPG Dice] Default mode migration failed:',e)).finally(()=>modeMigrations.delete(owner));
+}
+const PROMPT="<RPG dice rules>\n所有需要随机数的游戏机制按当前插件模式取得真实骰点；工具模式调用 rpg_roll，Random 模式顺序使用本回合骰池，独立辅助/裁判模式使用插件转交的固定数据。骰子面数与数量依据实际世界书规则。AI负责剧情和适用的规则结算，独立裁判模式由插件执行公式。\n\n- 骰式严格解释：nDs 表示独立投掷 n 枚 s 面骰，每枚原始骰点是 1 至 s 的整数（含端点）。1D20 = 一次二十面骰，原始点数只能是 1～20；每项规定为 1D20 的命中、属性检定或其他判定只消耗一枚 D20，不得将多枚 D20 求和、取最大或把加成当作原始骰点。2D20 才是两枚 D20，只有世界书明确要求时才使用相应多骰规则。属性修正、难度、最终判定值、伤害与经验属于公式结算，可按实际规则超过20；绝不截断最终值为20。\n\n- 快速工具模式（关闭 Random 后可选）：每条玩家消息如需随机判定，只调用一次 rpg_roll，固定 batch=1；同时提交本回合所有预见的骰组（含条件伤害、触发、反击等），按实际条件决定是否生效。仅切换到多阶段模式时才允许后续 batch=2、3 等。\n- 投骰前确定行动、判定用途、目标、骰子面数和数量。每个骰组提交唯一purpose、sides、count；例如第一击命中D20、第一击武器伤害D8、第一击技能伤害D10。\n- 快速模式在投骰前一次声明必要的条件分支骰组，未触发的条件骰作废，禁止用作其他用途。多阶段模式中，确实依赖前序结果的新判定才另开下一批。\n- 必须按purpose及组内顺序使用返回的全部适用骰子。禁止挑选高点数、调换用途、丢弃不利结果、编造骰子、为同一判定改名重投或额外请求备用骰子。未触发条件的预投骰应标记不适用，不得挪作他用。\n- 重生成同一条消息时复用相同批次及用途；插件会返回已有结果。不得通过增加批次、修改用途或更改面数重投已有判定。\n- 装备、技能、道具和经验的骰式统一为静态格式，如8+2d6。调用插件获得两枚D6结果后，由AI按世界书计算8+第一枚+第二枚；不再使用酒馆roll宏。\n- 按原世界书执行全部判定、输出结算结果、剧情和状态栏。快速模式原始骰点仅供AI内部计算，不在正文重复列出骰子数字、工具JSON、骰子卡片或逐项投骰记录；如原有格式要求投骰明细，快速模式只保留行动与最终结果。多阶段模式仍可按原格式展示。\n- 工具报错时先修正调用参数；已有结果必须复用，不得以自编数字代替。\n- 工具返回 ok:true 时立即使用全部适用骰点。replayed:true 表示已有结果。快速模式在收到骰点后必须直接输出正文，不能申请下一批；多阶段模式仅在确实缺少独立新判定时追加批次。\n- 本回合骰点齐全时，结束工具调用，直接输出完整剧情与结算。若工具暂不可用，不得伪造骰点；已有结果仍有效。\n- 快速模式的 [RPG 本回合内部结算数据] 只对本次生成有效，上一回合骰点不进入后续请求。历史剧情、伤害和状态栏照常保留。多阶段模式的 [历史投骰记录] 仅用于回忆。\n- 如果插件因连续重复投骰暂时撤下工具，[本回合已取得骰点] 仍是本回合真实固定骰点，直接用来结算。不得为了获取已经固定的点数再次调用；缺少必要骰点时先结算可确定部分，保留未结算事项。\n- 独立辅助判定模式：若收到 [RPG 本回合内部结算数据]，这些骰点已由插件生成并固定，直接按原规则结算，不再调用 rpg_roll。若收到 [RPG 独立辅助判定：本回合无需投骰]，直接输出正文；若辅助判定不可用且没有骰点，不得伪造。独立模式仍遵守快速模式的静默与条件骰规则。\n- 独立裁判模式：收到 [RPG 本回合锁定裁决] 时，以插件提供的最终命中、伤害、效果、HP、经验、资源等裁决为准，直接演绎并同步状态栏。已裁决事项不得改算、改骰或改变结果；条件未成立的事项不生效，待判定事项不虚构。仅输出剧情及最终状态，不显示内部裁判 JSON 或原始骰点。\n- 默认 Random 预投骰池模式：收到 [RPG 本回合 Random 预投骰池] 时，优先使用其取用规则，不再调用 rpg_roll，也不使用 roll 宏。根据原世界书判断随机事项，每种面数从首枚按顺序消耗，禁止选择、跳过、重复、换面数或根据已知骰点改动规则和难度；无判定直接忽略，数量不足保留待判定。条件未触发不消耗相关骰点。剧情和状态栏只显示最终结果，不展示骰池或原始骰点。重生成沿用本回合固定池。\n</RPG dice rules>\n";
 const tool={
   name:'rpg_roll',displayName:'RPG：随机投骰',
   description:DICE_NOTATION+' 通用随机骰子。每个骰组先确定唯一用途purpose、面数sides、数量count；按指定顺序返回真实随机点数，不计算任何RPG规则。每条玩家消息从batch=1开始，依赖前一步的新判定依次增加batch；相同批次必须复用，禁止对同一用途重投、改名重投、挑选点数或交换用途。已有批次不可修改。ok:true 或 replayed:true 后直接采用结果；骰点齐全就停止调用并输出正文，只有缺少新判定时才能调用下一批。',
@@ -192,11 +210,11 @@ async function onRequest(request){
     const m=read(c),key=turnKey(c);
     const stats=effectivePool(c,m)?await randomPoolRequest(request,c,parseYaml):auxEnabled(m)?await auxiliaryRequest(request,c,parseYaml):fastEnabled(m)?prepareFastRequest(request,c.chat??[],currentBatches(c,m),parseYaml):prepareRpgRequest(request,c.chat??[],m,parseYaml);
     if(context()?.chatMetadata!==c.chatMetadata||turnKey(context())!==key||stats.phase==='cancelled')return;
-    if(stats.phase==='pool')console.info('[RPG Dice v1.6.0] Random 骰池已注入（'+stats.diceCount+' 枚，无 RPG 工具）');
-    else if(stats.phase==='pool-fallback'||stats.phase==='pool-unavailable')console.warn('[RPG Dice v1.6.0] Random 骰池或工具参数受限');
-    else if(stats.phase==='settling')console.info('[RPG Dice v1.6.0] 已转交本轮骰点并撤下 RPG 工具');
-    else if(stats.phase==='aux-fallback')console.warn('[RPG Dice v1.6.0] 辅助判定失败，使用原快速模式');
-    else if(stats.phase==='fallback')console.warn('[RPG Dice v1.6.0] 工具撤下受限');
+    if(stats.phase==='pool')console.info('[RPG Dice v1.6.1] Random 骰池已注入（'+stats.diceCount+' 枚，无 RPG 工具）');
+    else if(stats.phase==='pool-fallback'||stats.phase==='pool-unavailable')console.warn('[RPG Dice v1.6.1] Random 骰池或工具参数受限');
+    else if(stats.phase==='settling')console.info('[RPG Dice v1.6.1] 已转交本轮骰点并撤下 RPG 工具');
+    else if(stats.phase==='aux-fallback')console.warn('[RPG Dice v1.6.1] 辅助判定失败，使用原快速模式');
+    else if(stats.phase==='fallback')console.warn('[RPG Dice v1.6.1] 工具撤下受限');
     lastRequest={metadata:c.chatMetadata,turn:key,...stats};
     render();
   }catch(e){console.warn('[RPG Dice] Request cleanup skipped:',e);}
@@ -284,7 +302,7 @@ function register(){if(registered)return;const c=context();if(typeof c?.register
 function make(tag,text,className){const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(className)el.className=className;return el;}
 function currentBatches(c,m){return m.turns.find(t=>t.key===turnKey(c))?.batches??[];}
 function render(){
-  const c=context(),m=read(c),preview=prewarmPool(c,m);renderHistory(c,m,preview);if(!panel)return;panel.enabled.checked=m.enabled;panel.enabled.disabled=!hasChat(c);let support='当前API兼容性未确认';
+  const c=context(),m=read(c),preview=prewarmPool(c,m);ensureSavedMode(c,m);renderHistory(c,m,preview);if(!panel)return;panel.enabled.checked=m.enabled;panel.enabled.disabled=!hasChat(c);let support='当前API兼容性未确认';
   try{if(typeof c?.isToolCallingSupported==='function')support=c.isToolCallingSupported()?'Function Calling 已支持':'请开启 Function Calling 或检查API';}catch{}
   panel.status.textContent=effectivePool(c,m)?'Random 本地骰池 | 无需 Function Calling':(registered?'骰子工具已注册':'骰子工具未注册')+' | '+support;
   const batches=c?currentBatches(c,m):[];
@@ -297,7 +315,7 @@ function mount(){
   if(document.getElementById('rpg-engine-panel'))return;
   const host=document.querySelector('#extensions_settings2')||document.querySelector('#extensions_settings');if(!host)return;
   const root=make('section',undefined,'rpg-engine-panel inline-drawer');root.id='rpg-engine-panel';
-  const head=make('div',undefined,'inline-drawer-toggle inline-drawer-header');head.append(make('b','RPG Dice · 通用随机骰子 v1.6.0'),make('div',undefined,'inline-drawer-icon fa-solid fa-circle-chevron-down down'));
+  const head=make('div',undefined,'inline-drawer-toggle inline-drawer-header');head.append(make('b','RPG Dice · 通用随机骰子 v1.6.1'),make('div',undefined,'inline-drawer-icon fa-solid fa-circle-chevron-down down'));
   const body=make('div',undefined,'inline-drawer-content');
   const label=make('label',undefined,'checkbox_label'),enabled=make('input');enabled.type='checkbox';label.append(enabled,make('span','当前聊天启用随机骰子'));
   const status=make('div','','rpg-engine-status'),summary=make('pre','','rpg-engine-summary');
@@ -396,7 +414,7 @@ function mount(){
   }
   savePool.addEventListener('click',()=>{try{savePoolSpec(parsePoolSpec(poolText.value));}catch(e){poolNotice=e.message;poolNoticeOwner=context()?.chatMetadata;render();}});
   defaultPool.addEventListener('click',()=>{poolText.value=formatPoolSpec(DEFAULT_POOL);savePoolSpec(parsePoolSpec(poolText.value));});
-  body.append(label,status,toggle(pool,'Random 预投骰池（单次主模型请求，无需辅助 AI）'),poolBox,toggle(aux,'独立判定 AI（辅助模型规划，主模型写正文）'),auxBox,toggle(fast,'快速模式（一次批量投骰，仅 AI 可见）'),make('small','Random 优先于其他模式；关闭后恢复原有选择。重生成复用本回合固定结果；新回合不再发送旧骰点。'),buttons,legacy,historyStatus);
+  body.append(label,status,toggle(pool,'Random 预投骰池（默认，单次主模型请求，无需辅助 AI）'),poolBox,toggle(aux,'独立判定 AI（辅助模型规划，主模型写正文）'),auxBox,toggle(fast,'快速模式（一次批量投骰，仅 AI 可见）'),make('small','Random 优先于其他模式；关闭后恢复原有选择。重生成复用本回合固定结果；新回合不再发送旧骰点。'),buttons,legacy,historyStatus);
   pool.addEventListener('change',()=>savePreference('poolMode',pool.checked));
   aux.addEventListener('change',()=>savePreference('auxMode',aux.checked));
   fast.addEventListener('change',()=>savePreference('fastMode',fast.checked));

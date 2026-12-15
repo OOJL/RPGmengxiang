@@ -5,6 +5,12 @@ function integer(value,name,min,max){requireThat(Number.isInteger(value)&&value>
 
 export const DICE_NOTATION="骰式严格解释：nDs 表示独立投掷 n 枚 s 面骰，每枚原始骰点是 1 至 s 的整数（含端点）。1D20 = 一次二十面骰，原始点数只能是 1～20；每项规定为 1D20 的命中、属性检定或其他判定只消耗一枚 D20，不得将多枚 D20 求和、取最大或把加成当作原始骰点。2D20 才是两枚 D20，只有世界书明确要求时才使用相应多骰规则。属性修正、难度、最终判定值、伤害与经验属于公式结算，可按实际规则超过20；绝不截断最终值为20。";
 
+// Explicit Random choices take priority. Respect explicit legacy auxiliary/multi-stage modes.
+export function poolEnabled(m){
+  if(typeof m?.poolMode==='boolean')return m.poolMode;
+  return m?.auxMode!==true&&m?.fastMode!==false;
+}
+
 export function randomDie(sides,entropy=globalThis.crypto){
   integer(sides,'sides',1,1000000);
   requireThat(typeof entropy?.getRandomValues==='function','Secure random source is unavailable');
@@ -66,7 +72,7 @@ export function createRollService({context,read,persist,hasChat,turnKey,rng=rand
         const key=turnKey(c);
         requireThat(key!==null&&key===calledTurn,'Player message changed before rolling dice');
         const existing=m.turns.find(t=>t.key===key);
-        requireThat(m.poolMode!==true&&existing?.randomPool==null,'Random pool mode has locked its own dice; no tool rolls are allowed');
+        requireThat(!poolEnabled(m)&&existing?.randomPool==null,'Random pool mode has locked its own dice; no tool rolls are allowed');
         if(singleBatch(m,c)&&args?.batch!==1){
           return JSON.stringify({ok:false,error:'Fast mode accepts only batch 1. Use the already fixed dice; do not invent missing results.',original:existing?.batches??[]});
         }
