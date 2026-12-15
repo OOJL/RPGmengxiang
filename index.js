@@ -1,9 +1,11 @@
 import {createRollService} from './dice.js';
 import {historyPrefs,oldRpgBlocks,prepareRpgRequest} from './history.js';
 import {fastEnabled,hiddenCardIndices,privatizeDiceCard,prepareFastRequest} from './fast.js';
+import {auxEnabled,normalizeAuxConfig,normalizeAuxUrl,validateAuxConfig,selectAuxContext,requestAuxPlan,hasAuxNoDice,markAuxNoDice,prepareAuxWithoutDice} from './auxiliary.js';
 
 const KEY='rpg_dice_v1';
 const LEGACY_KEY='rpg_engine_combat_xp_v1';
+const AUX_CONFIG='rpg_dice_aux_v1',AUX_SESSION='rpg_dice_aux_session_v1';
 const context=()=>globalThis.SillyTavern?.getContext?.();
 const defaults=c=>({enabled:c?.chatMetadata?.[LEGACY_KEY]?.enabled===true,turns:[]});
 const read=(c=context())=>c?.chatMetadata?.[KEY]??defaults(c);
@@ -15,8 +17,9 @@ async function persist(c,data){
   try{await c.saveMetadata();}catch(e){if(c.chatMetadata[KEY]===data){if(previous===undefined)delete c.chatMetadata[KEY];else c.chatMetadata[KEY]=previous;}throw e;}
   render();
 }
-const service=createRollService({context,read,persist,hasChat,turnKey,singleBatch:m=>requestHook&&fastEnabled(m)});
-const PROMPT="<RPG dice rules>\n所有需要随机数的游戏机制统一调用rpg_roll；骰子面数与数量依据实际世界书规则。AI负责战斗、属性判定、经验、升级、伤害、吸血、BUFF、装备、状态栏及剧情，插件只生成并记录随机数。\n\n- 默认快速模式：每条玩家消息如需随机判定，只调用一次 rpg_roll，固定 batch=1；同时提交本回合所有预见的骰组（含条件伤害、触发、反击等），按实际条件决定是否生效。仅切换到多阶段模式时才允许后续 batch=2、3 等。\n- 投骰前确定行动、判定用途、目标、骰子面数和数量。每个骰组提交唯一purpose、sides、count；例如第一击命中D20、第一击武器伤害D8、第一击技能伤害D10。\n- 快速模式在投骰前一次声明必要的条件分支骰组，未触发的条件骰作废，禁止用作其他用途。多阶段模式中，确实依赖前序结果的新判定才另开下一批。\n- 必须按purpose及组内顺序使用返回的全部适用骰子。禁止挑选高点数、调换用途、丢弃不利结果、编造骰子、为同一判定改名重投或额外请求备用骰子。未触发条件的预投骰应标记不适用，不得挪作他用。\n- 重生成同一条消息时复用相同批次及用途；插件会返回已有结果。不得通过增加批次、修改用途或更改面数重投已有判定。\n- 装备、技能、道具和经验的骰式统一为静态格式，如8+2d6。调用插件获得两枚D6结果后，由AI按世界书计算8+第一枚+第二枚；不再使用酒馆roll宏。\n- 按原世界书执行全部判定、输出结算结果、剧情和状态栏。快速模式原始骰点仅供AI内部计算，不在正文重复列出骰子数字、工具JSON、骰子卡片或逐项投骰记录；如原有格式要求投骰明细，快速模式只保留行动与最终结果。多阶段模式仍可按原格式展示。\n- 工具报错时先修正调用参数；已有结果必须复用，不得以自编数字代替。\n- 工具返回 ok:true 时立即使用全部适用骰点。replayed:true 表示已有结果。快速模式在收到骰点后必须直接输出正文，不能申请下一批；多阶段模式仅在确实缺少独立新判定时追加批次。\n- 本回合骰点齐全时，结束工具调用，直接输出完整剧情与结算。若工具暂不可用，不得伪造骰点；已有结果仍有效。\n- 快速模式的 [RPG 本回合内部结算数据] 只对本次生成有效，上一回合骰点不进入后续请求。历史剧情、伤害和状态栏照常保留。多阶段模式的 [历史投骰记录] 仅用于回忆。\n- 如果插件因连续重复投骰暂时撤下工具，[本回合已取得骰点] 仍是本回合真实固定骰点，直接用来结算。不得为了获取已经固定的点数再次调用；缺少必要骰点时先结算可确定部分，保留未结算事项。\n</RPG dice rules>\n";
+const effectiveFast=m=>auxEnabled(m)||fastEnabled(m);
+const service=createRollService({context,read,persist,hasChat,turnKey,singleBatch:m=>requestHook&&effectiveFast(m)});
+const PROMPT="<RPG dice rules>\n所有需要随机数的游戏机制统一调用rpg_roll；骰子面数与数量依据实际世界书规则。AI负责战斗、属性判定、经验、升级、伤害、吸血、BUFF、装备、状态栏及剧情，插件只生成并记录随机数。\n\n- 默认快速模式：每条玩家消息如需随机判定，只调用一次 rpg_roll，固定 batch=1；同时提交本回合所有预见的骰组（含条件伤害、触发、反击等），按实际条件决定是否生效。仅切换到多阶段模式时才允许后续 batch=2、3 等。\n- 投骰前确定行动、判定用途、目标、骰子面数和数量。每个骰组提交唯一purpose、sides、count；例如第一击命中D20、第一击武器伤害D8、第一击技能伤害D10。\n- 快速模式在投骰前一次声明必要的条件分支骰组，未触发的条件骰作废，禁止用作其他用途。多阶段模式中，确实依赖前序结果的新判定才另开下一批。\n- 必须按purpose及组内顺序使用返回的全部适用骰子。禁止挑选高点数、调换用途、丢弃不利结果、编造骰子、为同一判定改名重投或额外请求备用骰子。未触发条件的预投骰应标记不适用，不得挪作他用。\n- 重生成同一条消息时复用相同批次及用途；插件会返回已有结果。不得通过增加批次、修改用途或更改面数重投已有判定。\n- 装备、技能、道具和经验的骰式统一为静态格式，如8+2d6。调用插件获得两枚D6结果后，由AI按世界书计算8+第一枚+第二枚；不再使用酒馆roll宏。\n- 按原世界书执行全部判定、输出结算结果、剧情和状态栏。快速模式原始骰点仅供AI内部计算，不在正文重复列出骰子数字、工具JSON、骰子卡片或逐项投骰记录；如原有格式要求投骰明细，快速模式只保留行动与最终结果。多阶段模式仍可按原格式展示。\n- 工具报错时先修正调用参数；已有结果必须复用，不得以自编数字代替。\n- 工具返回 ok:true 时立即使用全部适用骰点。replayed:true 表示已有结果。快速模式在收到骰点后必须直接输出正文，不能申请下一批；多阶段模式仅在确实缺少独立新判定时追加批次。\n- 本回合骰点齐全时，结束工具调用，直接输出完整剧情与结算。若工具暂不可用，不得伪造骰点；已有结果仍有效。\n- 快速模式的 [RPG 本回合内部结算数据] 只对本次生成有效，上一回合骰点不进入后续请求。历史剧情、伤害和状态栏照常保留。多阶段模式的 [历史投骰记录] 仅用于回忆。\n- 如果插件因连续重复投骰暂时撤下工具，[本回合已取得骰点] 仍是本回合真实固定骰点，直接用来结算。不得为了获取已经固定的点数再次调用；缺少必要骰点时先结算可确定部分，保留未结算事项。\n- 独立辅助判定模式：若收到 [RPG 本回合内部结算数据]，这些骰点已由插件生成并固定，直接按原规则结算，不再调用 rpg_roll。若收到 [RPG 独立辅助判定：本回合无需投骰]，直接输出正文；若辅助判定不可用且没有骰点，不得伪造。独立模式仍遵守快速模式的静默与条件骰规则。\n</RPG dice rules>\n";
 const tool={
   name:'rpg_roll',displayName:'RPG：随机投骰',
   description:'通用随机骰子。每个骰组先确定唯一用途purpose、面数sides、数量count；按指定顺序返回真实随机点数，不计算任何RPG规则。每条玩家消息从batch=1开始，依赖前一步的新判定依次增加batch；相同批次必须复用，禁止对同一用途重投、改名重投、挑选点数或交换用途。已有批次不可修改。ok:true 或 replayed:true 后直接采用结果；骰点齐全就停止调用并输出正文，只有缺少新判定时才能调用下一批。',
@@ -28,12 +31,90 @@ const tool={
       count:{type:'integer',description:'该用途所需的骰子数量。',minimum:1,maximum:100}
     },required:['purpose','sides','count']}}
   },required:['batch','dice']},
-  action:service.roll,
-  shouldRegister:()=>hasChat()&&read().enabled,
+  action:args=>{const c=context(),m=read(c);if(auxEnabled(m)&&hasAuxNoDice(m,turnKey(c)))return JSON.stringify({ok:false,error:'Independent planner already determined no dice are needed.'});return service.roll(args);},
+  shouldRegister:()=>{const c=context(),m=read(c);return hasChat(c)&&m.enabled&&!(requestHook&&auxEnabled(m)&&(currentBatches(c,m).length||hasAuxNoDice(m,turnKey(c))));},
   stealth:false,formatMessage:()=> 'RPG：随机投骰'
 };
 let registered=false,panel=null,listeners=false,requestHook=false,privateHook=false;
-let lastRequest=null;
+let lastRequest=null,auxNotice='',auxConfigMemory=normalizeAuxConfig(),sessionCredential=null;
+const auxRuns=new WeakMap();
+let activeAux=null;
+function auxConfig(c=context()){return normalizeAuxConfig(c?.extensionSettings?.[AUX_CONFIG]??auxConfigMemory);}
+function credentialFor(config){
+  let u;try{u=normalizeAuxUrl(config.url,config.allowHttp);}catch{return '';}
+  if(!sessionCredential){try{sessionCredential=JSON.parse(sessionStorage.getItem(AUX_SESSION)||'null');}catch{}}
+  return sessionCredential?.url===u&&typeof sessionCredential.key==='string'?sessionCredential.key:'';
+}
+function rememberCredential(url,key){
+  sessionCredential=key?{url,key}:null;
+  try{if(sessionCredential)sessionStorage.setItem(AUX_SESSION,JSON.stringify(sessionCredential));else sessionStorage.removeItem(AUX_SESSION);}catch{}
+}
+function abortAux(){
+  if(!activeAux)return;
+  const run=activeAux;activeAux=null;run.controller.abort();
+  if(auxRuns.get(run.metadata)===run)auxRuns.delete(run.metadata);
+}
+function resetAux(c=context()){
+  abortAux();
+  if(c?.chatMetadata)auxRuns.delete(c.chatMetadata);
+}
+function stillActive(c,key,signal){
+  const now=context();
+  return !signal.aborted&&now?.chatMetadata===c.chatMetadata&&hasChat(now)&&turnKey(now)===key&&read(now).enabled&&auxEnabled(read(now));
+}
+function currentAction(c){const m=[...(c.chat??[])].reverse().find(m=>m.is_user&&!m.is_system);return String(m?.mes??'');}
+function makeAuxRun(c,request,key){
+  const meta=c.chatMetadata,existing=auxRuns.get(meta);
+  if(existing?.key===key)return existing.promise;
+  abortAux();
+  const run={metadata:meta,key,controller:new AbortController(),promise:null};
+  activeAux=run;auxRuns.set(meta,run);
+  run.promise=Promise.resolve().then(async()=>{
+    const signal=run.controller.signal,cfg=auxConfig(c);
+    try{
+      const secret=credentialFor(cfg);
+      validateAuxConfig(cfg,secret);
+      const prompt=selectAuxContext(request.messages,cfg,currentAction(c));
+      lastRequest={metadata:meta,turn:key,aux:true,phase:'aux-planning',contextChars:prompt.contextChars};
+      render();
+      const plan=await requestAuxPlan({config:cfg,key:secret,messages:prompt.messages,getHeaders:()=>c.getRequestHeaders(),signal});
+      if(!stillActive(c,key,signal))return {kind:'cancelled'};
+      if(plan.dice.length){
+        const existing=currentBatches(c,read(c));
+        if(!existing.length){
+          const rolled=JSON.parse(await service.roll({batch:1,dice:plan.dice}));
+          if(!rolled.ok)throw Error('真实骰点生成或保存失败');
+        }
+      }else{
+        await service.serial(async()=>{
+          if(!stillActive(c,key,signal))throw Error('当前聊天已改变');
+          const m=read(c),next=markAuxNoDice(m,key);if(next!==m)await persist(c,next);
+        });
+      }
+      if(!stillActive(c,key,signal))return {kind:'cancelled'};
+      return {kind:currentBatches(c,read(c)).length?'rolled':'none',usage:plan.usage,contextChars:prompt.contextChars,truncated:prompt.truncated};
+    }catch(e){
+      if(!stillActive(c,key,signal))return {kind:'cancelled'};
+      return {kind:'failed',error:String(e?.message??'辅助判定失败'),fallback:cfg.fallback};
+    }finally{if(activeAux===run)activeAux=null;}
+  });
+  return run.promise;
+}
+async function auxiliaryRequest(request,c,parseYaml){
+  const key=turnKey(c),m=read(c);
+  if(!request||!Array.isArray(request.messages)||!key)return {aux:true,phase:'idle'};
+  if(request.json_schema||['quiet','impersonate'].includes(request.type))return prepareAuxWithoutDice(request,parseYaml,'background');
+  const cached=currentBatches(c,m);
+  if(cached.length)return {...prepareFastRequest(request,c.chat??[],cached,parseYaml),aux:true,source:'cached'};
+  if(hasAuxNoDice(m,key))return {...prepareAuxWithoutDice(request,parseYaml,'none'),source:'cached'};
+  if(request.type==='continue')return prepareAuxWithoutDice(request,parseYaml,'background');
+  const outcome=await makeAuxRun(c,request,key);
+  if(outcome.kind==='cancelled'||context()?.chatMetadata!==c.chatMetadata||turnKey(context())!==key)return {aux:true,phase:'cancelled'};
+  if(outcome.kind==='rolled')return {...prepareFastRequest(request,c.chat??[],currentBatches(c,read(c)),parseYaml),aux:true,usage:outcome.usage,contextChars:outcome.contextChars,truncated:outcome.truncated};
+  if(outcome.kind==='none')return {...prepareAuxWithoutDice(request,parseYaml,'none'),usage:outcome.usage,contextChars:outcome.contextChars,truncated:outcome.truncated};
+  if(outcome.fallback)return {...prepareFastRequest(request,c.chat??[],currentBatches(c,read(c)),parseYaml),aux:true,phase:'aux-fallback',error:outcome.error};
+  return {...prepareAuxWithoutDice(request,parseYaml,'failed'),error:outcome.error};
+}
 async function onRequest(request){
   const c=context();
   if(!hasChat(c)||!read(c).enabled)return;
@@ -43,12 +124,13 @@ async function onRequest(request){
       try{parseYaml=(await import('../../../../lib.js')).yaml.parse;}catch{}
     }
     if(context()?.chatMetadata!==c.chatMetadata)return;
-    const m=read(c),fast=fastEnabled(m);
-    const stats=fast?prepareFastRequest(request,c.chat??[],currentBatches(c,m),parseYaml):prepareRpgRequest(request,c.chat??[],m,parseYaml);
-    if(stats.fast&&stats.phase==='settling')console.info('[RPG Dice v1.2.0] 快速结算：已转交本轮骰点并撤下 RPG 工具');
-    else if(stats.fast&&stats.phase==='fallback')console.warn('[RPG Dice v1.2.0] 已转交骰点；自定义参数或不完整工具对阻止了彻底撤下工具');
-    else if(stats.guarded)console.info('[RPG Dice v1.2.0] 多阶段止循环',stats.removed?'已撤下 RPG 工具':'已请求禁止工具调用');
-    lastRequest={metadata:c.chatMetadata,turn:turnKey(c),...stats};
+    const m=read(c),key=turnKey(c);
+    const stats=auxEnabled(m)?await auxiliaryRequest(request,c,parseYaml):fastEnabled(m)?prepareFastRequest(request,c.chat??[],currentBatches(c,m),parseYaml):prepareRpgRequest(request,c.chat??[],m,parseYaml);
+    if(context()?.chatMetadata!==c.chatMetadata||turnKey(context())!==key||stats.phase==='cancelled')return;
+    if(stats.phase==='settling')console.info('[RPG Dice v1.3.0] 已转交本轮骰点并撤下 RPG 工具');
+    else if(stats.phase==='aux-fallback')console.warn('[RPG Dice v1.3.0] 辅助判定失败，使用原快速模式');
+    else if(stats.phase==='fallback')console.warn('[RPG Dice v1.3.0] 工具撤下受限');
+    lastRequest={metadata:c.chatMetadata,turn:key,...stats};
     render();
   }catch(e){console.warn('[RPG Dice] Request cleanup skipped:',e);}
 }
@@ -61,22 +143,36 @@ function renderOtherTools(invocations){
 }
 function onToolsPerformed(invocations){
   const c=context(),m=read(c);
-  if(!hasChat(c)||!m.enabled||!fastEnabled(m)||!requestHook)return;
+  if(!hasChat(c)||!m.enabled||!effectiveFast(m)||!requestHook)return;
   try{privatizeDiceCard(c.chat??[],invocations,currentBatches(c,m),renderOtherTools);}
   catch(e){console.warn('[RPG Dice] Private card cleanup skipped:',e);}
 }
 function renderHistory(c,m){
-  const prefs=historyPrefs(m),fast=fastEnabled(m)&&requestHook;
+  const prefs=historyPrefs(m),fast=effectiveFast(m)&&requestHook;
   const blocks=prefs.compactHistory&&m.enabled?oldRpgBlocks(c?.chat??[],prefs.historyKeep):[];
   const hidden=new Set(m.enabled&&fast?hiddenCardIndices(c?.chat??[]):prefs.hideHistory?blocks.map(b=>b.index):[]);
   for(const el of document.querySelectorAll?.('.mes[mesid]')??[]){
     el.classList.toggle('rpg-dice-old',hidden.has(Number(el.getAttribute('mesid'))));
   }
   if(!panel)return;
-  panel.fast.checked=fastEnabled(m);panel.fast.disabled=!hasChat(c);panel.legacy.hidden=fastEnabled(m);panel.compact.checked=prefs.compactHistory;panel.keep.value=String(prefs.historyKeep);
+  panel.aux.checked=auxEnabled(m);panel.aux.disabled=!hasChat(c);panel.auxBox.hidden=!auxEnabled(m);panel.fast.checked=fastEnabled(m);panel.fast.disabled=!hasChat(c)||auxEnabled(m);panel.legacy.hidden=effectiveFast(m);panel.compact.checked=prefs.compactHistory;panel.keep.value=String(prefs.historyKeep);
   panel.guard.checked=prefs.guardLoop;panel.hide.checked=prefs.hideHistory;
   for(const el of [panel.compact,panel.keep,panel.guard,panel.hide])el.disabled=!hasChat(c);
   const stats=lastRequest?.metadata===c?.chatMetadata&&lastRequest?.turn===turnKey(c)?lastRequest:null;
+  if(auxEnabled(m)){
+    const cfg=auxConfig(c),ready=!!(cfg.url&&cfg.model&&credentialFor(cfg));
+    panel.auxCredential.textContent=auxNotice||(ready?'辅助密钥：当前标签会话已配置':'辅助密钥：尚未配置');
+    let status=!requestHook?'当前酒馆缺少请求接口':!ready?'请保存辅助 URL、模型名与密钥':'独立辅助判定 · 主模型直接生成正文';
+    if(stats?.phase==='aux-planning')status='辅助模型正在规划骰组…';
+    else if(stats?.phase==='settling')status='已转交本轮 '+stats.diceGroups+' 组骰点，主模型生成正文';
+    else if(stats?.phase==='none')status='本轮无需投骰，主模型直接生成正文';
+    else if(stats?.phase==='aux-fallback')status='辅助失败，回退原快速模式：'+stats.error;
+    else if(stats?.phase==='failed')status='辅助失败，保留待判定事项：'+stats.error;
+    else if(stats?.phase==='fallback')status='工具撤下受限，请检查附加参数';
+    if(stats?.usage?.input!=null)status+=' | 辅助输入 '+stats.usage.input+' / 输出 '+(stats.usage.output??'?')+' tokens';
+    if(stats?.truncated)status+=' | 上下文已按设置精简';
+    panel.historyStatus.textContent=status;return;
+  }
   if(fastEnabled(m)){
     panel.historyStatus.textContent=!requestHook?'当前酒馆缺少请求接口，快速模式暂未生效':
       '快速模式 · 原始骰点仅内部使用'+(privateHook?' · 聊天卡片已启用清理':' · 卡片仅隐藏')+
@@ -87,7 +183,7 @@ function renderHistory(c,m){
     (stats?' | 上次发送压缩 '+stats.compacted+' 组，去重 '+stats.duplicates+' 组'+(stats.guarded?(stats.removed?'，已撤下 RPG 工具':'，已请求禁止工具调用'):stats.auto?'，已纠正强制工具调用':''):'');
 }
 function savePreference(key,value){
-  const called=context();
+  const called=context();if(key==='auxMode')resetAux(called);
   return service.serial(async()=>{
     try{
       const c=context();if(!hasChat(c)||c.chatMetadata!==called?.chatMetadata)throw Error('请先打开聊天');
@@ -104,7 +200,7 @@ function render(){
   panel.status.textContent=(registered?'骰子工具已注册':'骰子工具未注册')+' | '+support;
   const batches=c?currentBatches(c,m):[];
   const lines=batches.flatMap(b=>['批次 '+b.batch,...b.dice.map(d=>d.purpose+' | '+d.count+'D'+d.sides+' = ['+d.rolls.join(', ')+']')]);
-  panel.summary.textContent=fastEnabled(m)?'':lines.length?lines.join('\n'):'当前玩家消息暂无骰子记录';
+  panel.summary.textContent=effectiveFast(m)?'':lines.length?lines.join('\n'):'当前玩家消息暂无骰子记录';
   panel.copyCurrent.disabled=!batches.length;panel.copyAll.disabled=!m.turns.length;
 }
 async function copyText(value){try{await navigator.clipboard.writeText(value);globalThis.toastr?.success?.('已复制');}catch{window.prompt('请复制以下内容',value);}}
@@ -112,27 +208,75 @@ function mount(){
   if(document.getElementById('rpg-engine-panel'))return;
   const host=document.querySelector('#extensions_settings2')||document.querySelector('#extensions_settings');if(!host)return;
   const root=make('section',undefined,'rpg-engine-panel inline-drawer');root.id='rpg-engine-panel';
-  const head=make('div',undefined,'inline-drawer-toggle inline-drawer-header');head.append(make('b','RPG Dice · 通用随机骰子 v1.2.0'),make('div',undefined,'inline-drawer-icon fa-solid fa-circle-chevron-down down'));
+  const head=make('div',undefined,'inline-drawer-toggle inline-drawer-header');head.append(make('b','RPG Dice · 通用随机骰子 v1.3.0'),make('div',undefined,'inline-drawer-icon fa-solid fa-circle-chevron-down down'));
   const body=make('div',undefined,'inline-drawer-content');
   const label=make('label',undefined,'checkbox_label'),enabled=make('input');enabled.type='checkbox';label.append(enabled,make('span','当前聊天启用随机骰子'));
   const status=make('div','','rpg-engine-status'),summary=make('pre','','rpg-engine-summary');
   const copy=make('button','复制世界书规则','menu_button'),copyCurrent=make('button','复制当前投骰记录','menu_button'),copyAll=make('button','复制全部投骰记录','menu_button');
   for(const b of [copy,copyCurrent,copyAll])b.type='button';
   const buttons=make('div',undefined,'rpg-engine-buttons');buttons.append(copy,copyCurrent,copyAll);
-  const fast=make('input'),compact=make('input'),guard=make('input'),hide=make('input'),keep=make('select');
+  const fast=make('input'),aux=make('input'),compact=make('input'),guard=make('input'),hide=make('input'),keep=make('select');
   function toggle(input,text){input.type='checkbox';const l=make('label',undefined,'checkbox_label');l.append(input,make('span',text));return l;}
   for(let i=0;i<=10;i++){const option=make('option',i===0?'仅保留当前回合完整工具记录':'额外保留最近 '+i+' 个玩家回合');option.value=String(i);keep.append(option);}
   const historyStatus=make('div','','rpg-engine-status'),legacy=make('div');
   const archiveButtons=make('div',undefined,'rpg-engine-buttons');archiveButtons.append(copyCurrent,copyAll);
   legacy.append(summary,archiveButtons,make('b','多阶段历史骰子记录与止循环'),toggle(compact,'压缩已完成旧回合的工具记录（仅影响 AI 请求）'),keep,
     toggle(guard,'连续重复同一批次时保护正文生成'),toggle(hide,'隐藏可压缩的历史骰子卡片（可恢复显示）'));
-  body.append(label,status,toggle(fast,'快速模式（一次批量投骰，仅 AI 可见）'),make('small','默认一次投骰后直接结算。重生成复用内部存档；新回合不再发送旧骰点。'),buttons,legacy,historyStatus);
+  const auxBox=make('div',undefined,'rpg-aux-box');
+  const cfg=auxConfig(),fields={};
+  function field(key,title,type,value,placeholder=''){
+    const wrapper=make('label',undefined,'rpg-aux-field'),input=make('input');input.type=type;input.value=String(value??'');input.placeholder=placeholder;
+    if(type==='password'){input.autocomplete='off';input.spellcheck=false;}
+    wrapper.append(make('span',title),input);auxBox.append(wrapper);fields[key]=input;return input;
+  }
+  auxBox.append(make('small','独立辅助模型仅规划骰组，插件生成真实骰点。每个新行动通常先请求辅助模型一次，再请求主模型一次。选取的剧情和规则将发送给此独立 API。'));
+  field('url','API Base URL','text',cfg.url,'https://api.example.com/v1');
+  field('key','API Key（当前标签会话）','password','','留空保留本会话密钥');
+  field('model','辅助模型名称','text',cfg.model,'例如 gemini-flash / 自定义模型 ID');
+  field('recent','最近剧情消息条数','number',cfg.recent);
+  field('maxChars','选取上下文字符预算','number',cfg.maxChars);
+  field('timeout','辅助请求超时（秒）','number',cfg.timeout);
+  field('maxTokens','辅助最大输出 Token','number',cfg.maxTokens);
+  const full=make('input'),fallback=make('input'),allowHttp=make('input');full.checked=cfg.fullContext;fallback.checked=cfg.fallback;allowHttp.checked=cfg.allowHttp;
+  auxBox.append(toggle(full,'选取全部主模型文本（仍受字符预算限制）'),toggle(fallback,'辅助失败时回退到原快速模式'),toggle(allowHttp,'允许公网 HTTP（密钥及剧情明文传输）'));
+  const ruleField=make('label',undefined,'rpg-aux-field'),ruleInput=make('textarea');ruleInput.value=cfg.rules;ruleInput.rows=4;ruleInput.placeholder='可粘贴战斗、非战斗及关键骰子公式，帮助小模型准确规划';
+  ruleField.append(make('span','额外判定规则（可选）'),ruleInput);auxBox.append(ruleField);
+  const auxCredential=make('div','','rpg-engine-status'),auxButtons=make('div',undefined,'rpg-engine-buttons');
+  const saveAux=make('button','保存辅助配置','menu_button'),testAux=make('button','测试辅助连接','menu_button'),forgetAux=make('button','清除本会话密钥','menu_button');
+  for(const b of [saveAux,testAux,forgetAux])b.type='button';
+  auxButtons.append(saveAux,testAux,forgetAux);auxBox.append(auxButtons,auxCredential);
+  function saveAuxForm(){
+    const c=context(),old=auxConfig(c);
+    const next=normalizeAuxConfig({url:fields.url.value,model:fields.model.value,recent:fields.recent.value,maxChars:fields.maxChars.value,
+      timeout:fields.timeout.value,maxTokens:fields.maxTokens.value,fullContext:full.checked,rules:ruleInput.value,fallback:fallback.checked,allowHttp:allowHttp.checked});
+    next.url=normalizeAuxUrl(next.url,next.allowHttp);
+    if(!next.model)throw Error('请填写辅助模型名称');
+    const supplied=fields.key.value.trim(),key=supplied||credentialFor(next);
+    if(supplied&&(/[\r\n]/.test(supplied)||supplied.length>16384))throw Error('API Key 格式无效');
+    if(c?.extensionSettings){c.extensionSettings[AUX_CONFIG]=next;c.saveSettingsDebounced?.();}
+    auxConfigMemory=next;
+    if(key)rememberCredential(next.url,key);else if(old.url!==next.url)rememberCredential('','');
+    fields.url.value=next.url;fields.key.value='';resetAux(c);
+    return {c,config:next,key};
+  }
+  saveAux.addEventListener('click',()=>{try{const v=saveAuxForm();auxNotice=v.key?'配置已保存，密钥仅保存在当前标签会话':'配置已保存，请补充密钥';render();}catch(e){auxNotice=e.message;render();}});
+  testAux.addEventListener('click',async()=>{
+    testAux.disabled=true;try{
+      const v=saveAuxForm();auxNotice='正在发送测试请求（不携带聊天内容）';render();
+      const r=await requestAuxPlan({config:v.config,key:v.key,getHeaders:()=>v.c.getRequestHeaders(),messages:[{role:'system',content:'Return only {"dice":[]}. This is a connection test.'},{role:'user',content:'No dice are needed.'}]});
+      if(r.dice.length)throw Error('连接成功，但模型未遵守空骰组格式');
+      auxNotice='测试成功：模型返回有效空骰组'+(r.usage.input!=null?' · 输入 '+r.usage.input+' tokens':'');
+    }catch(e){auxNotice=e.message;}finally{testAux.disabled=false;render();}
+  });
+  forgetAux.addEventListener('click',()=>{rememberCredential('','');fields.key.value='';resetAux();auxNotice='已清除本会话辅助密钥';render();});
+  body.append(label,status,toggle(aux,'独立判定 AI（辅助模型规划，主模型写正文）'),auxBox,toggle(fast,'快速模式（一次批量投骰，仅 AI 可见）'),make('small','关闭独立判定后恢复原快速/多阶段模式。重生成复用内部存档；新回合不再发送旧骰点。'),buttons,legacy,historyStatus);
+  aux.addEventListener('change',()=>savePreference('auxMode',aux.checked));
   fast.addEventListener('change',()=>savePreference('fastMode',fast.checked));
   compact.addEventListener('change',()=>savePreference('compactHistory',compact.checked));
   keep.addEventListener('change',()=>savePreference('historyKeep',Number(keep.value)));
   guard.addEventListener('change',()=>savePreference('guardLoop',guard.checked));
   hide.addEventListener('change',()=>savePreference('hideHistory',hide.checked));
-  root.append(head,body);host.append(root);panel={enabled,status,summary,copyCurrent,copyAll,fast,legacy,compact,keep,guard,hide,historyStatus};
+  root.append(head,body);host.append(root);panel={enabled,status,summary,copyCurrent,copyAll,fast,aux,auxBox,auxCredential,legacy,compact,keep,guard,hide,historyStatus};
   enabled.addEventListener('change',()=>{const called=context(),value=enabled.checked;service.serial(async()=>{try{const c=context();if(!hasChat(c)||c.chatMetadata!==called?.chatMetadata)throw Error('请先打开聊天');await persist(c,{...read(c),enabled:value});}catch(e){globalThis.toastr?.error?.(e.message);render();}});});
   copy.addEventListener('click',()=>copyText(PROMPT));
   copyCurrent.addEventListener('click',()=>{const c=context();if(c)copyText(JSON.stringify(currentBatches(c,read(c)),null,2));});
@@ -144,7 +288,7 @@ function boot(retry=0){
   if(!requestHook&&c?.eventSource&&types?.CHAT_COMPLETION_SETTINGS_READY){c.eventSource.on(types.CHAT_COMPLETION_SETTINGS_READY,onRequest);requestHook=true;}
   if(!privateHook&&c?.eventSource&&types?.TOOL_CALLS_PERFORMED){c.eventSource.on(types.TOOL_CALLS_PERFORMED,onToolsPerformed);privateHook=true;}
   mount();render();
-  if(!listeners&&c?.eventSource&&types){listeners=true;for(const k of ['CHAT_CHANGED','MESSAGE_SENT','MESSAGE_RECEIVED','MESSAGE_UPDATED','MESSAGE_DELETED','TOOL_CALLS_RENDERED','GENERATION_ENDED','SETTINGS_UPDATED','MAIN_API_CHANGED','CHATCOMPLETION_SOURCE_CHANGED','CHATCOMPLETION_MODEL_CHANGED','CONNECTION_PROFILE_LOADED'])if(types[k])c.eventSource.on(types[k],render);}
+  if(!listeners&&c?.eventSource&&types){listeners=true;for(const k of ['CHAT_CHANGED','GENERATION_STOPPED'])if(types[k])c.eventSource.on(types[k],abortAux);for(const k of ['CHAT_CHANGED','MESSAGE_SENT','MESSAGE_RECEIVED','MESSAGE_UPDATED','MESSAGE_DELETED','TOOL_CALLS_RENDERED','GENERATION_ENDED','SETTINGS_UPDATED','MAIN_API_CHANGED','CHATCOMPLETION_SOURCE_CHANGED','CHATCOMPLETION_MODEL_CHANGED','CONNECTION_PROFILE_LOADED'])if(types[k])c.eventSource.on(types[k],render);}
   if((!registered||!panel||!requestHook)&&retry<20&&typeof window!=='undefined')setTimeout(()=>boot(retry+1),500);
 }
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>boot(),{once:true});else boot();

@@ -52,7 +52,7 @@ export function createRollService({context,read,persist,hasChat,turnKey,rng=rand
   let tail=Promise.resolve();
   function serial(fn){const p=tail.then(fn,fn);tail=p.catch(()=>{});return p;}
   function roll(args){
-    const called=context();
+    const called=context(),calledTurn=called?turnKey(called):null;
     return serial(async()=>{
       try{
         const c=context();
@@ -60,7 +60,7 @@ export function createRollService({context,read,persist,hasChat,turnKey,rng=rand
         const m=read(c);
         requireThat(m.enabled,'Enable RPG Dice for this chat first');
         const key=turnKey(c);
-        requireThat(key!==null,'Send a player message before rolling dice');
+        requireThat(key!==null&&key===calledTurn,'Player message changed before rolling dice');
         const existing=m.turns.find(t=>t.key===key);
         if(singleBatch(m,c)&&args?.batch!==1){
           return JSON.stringify({ok:false,error:'Fast mode accepts only batch 1. Use the already fixed dice; do not invent missing results.',original:existing?.batches??[]});
