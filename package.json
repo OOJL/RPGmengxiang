@@ -1,9 +1,9 @@
 {
   "name": "st-rpg-dice",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "type": "module",
   "private": true,
   "scripts": {
-    "test": "node --test dice.test.mjs adapter.test.mjs history.test.mjs"
+    "test": "node --test dice.test.mjs adapter.test.mjs history.test.mjs fast.test.mjs"
   }
 }

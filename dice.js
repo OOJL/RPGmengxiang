@@ -48,7 +48,7 @@ export function rollBatch(batches,args,rng=randomDie){
   return {changed:true,batches:[...batches,record],result:{ok:true,...record,replayed:false}};
 }
 
-export function createRollService({context,read,persist,hasChat,turnKey,rng=randomDie}){
+export function createRollService({context,read,persist,hasChat,turnKey,rng=randomDie,singleBatch=()=>false}){
   let tail=Promise.resolve();
   function serial(fn){const p=tail.then(fn,fn);tail=p.catch(()=>{});return p;}
   function roll(args){
@@ -62,6 +62,9 @@ export function createRollService({context,read,persist,hasChat,turnKey,rng=rand
         const key=turnKey(c);
         requireThat(key!==null,'Send a player message before rolling dice');
         const existing=m.turns.find(t=>t.key===key);
+        if(singleBatch(m,c)&&args?.batch!==1){
+          return JSON.stringify({ok:false,error:'Fast mode accepts only batch 1. Use the already fixed dice; do not invent missing results.',original:existing?.batches??[]});
+        }
         const outcome=rollBatch(existing?.batches??[],args,rng);
         if(!outcome.changed)return JSON.stringify(outcome.result);
         const entry={key,batches:outcome.batches};
