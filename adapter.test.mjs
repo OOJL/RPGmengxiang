@@ -11,7 +11,7 @@ const stats={strength:10,intelligence:2,charisma:1,agility:20,ac:10,constitution
 const player={name:'Player',level:1,stats,hp:100,max_hp:100,xp:24};
 const enemy={id:'e',name:'Enemy',level:1,rank:'normal',stats:{...stats,agility:0,ac:0},hp:1,max_hp:1};
 test('ST adapter: registration, persistence, replay, no duplicate rewards, independent chats',async()=>{
- assert.equal(tools.size,6);assert.equal(tools.get('rpg_round').shouldRegister(),true);
+ assert.equal(tools.size,7);assert.equal(tools.get('rpg_round').shouldRegister(),true);
  let r=await invoke('rpg_begin',{encounter_id:'battle',player,enemies:[enemy]});assert.equal(r.ok,true);assert.equal(saves,1);
  const plan={encounter_id:'battle',round:1,actions:[{actor:'player',kind:'attack',label:'Sword',targets:['e'],weapon:'1'},{actor:'e',kind:'attack',label:'Counter',targets:['player'],weapon:'1'}]};
  r=await invoke('rpg_round',plan);assert.equal(r.ok,true);assert.equal(r.player.level,2);assert.equal(r.encounter.status,'won');assert.equal(saves,2);const xp=r.player.xp;

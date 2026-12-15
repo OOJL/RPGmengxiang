@@ -1,4 +1,4 @@
-# RPG Engine · 战斗与经验 v0.1.0
+# RPG Engine · 战斗、经验与属性判定 v0.2.0
 
 SillyTavern 客户端扩展。使用官方 registerFunctionTool 接口，本地 JavaScript 结算并返回结构化结果，无需额外服务或密钥。
 
@@ -26,3 +26,9 @@ SillyTavern 客户端扩展。使用官方 registerFunctionTool 接口，本地 
 Node.js 22，运行 npm test。实际 Gemini 代理的工具兼容性仍需设备测试。
 
 官方文档：https://docs.sillytavern.app/for-contributors/function-calling/
+
+## 非战斗属性判定（v0.2）
+
+更新插件后，将 noncombat-rules.txt 替换旧的非战斗世界书条目。无需保留 roll 宏。新工具 rpg_check 支持 D20、属性/2、优势/劣势±2、对抗属性/2、成败计算和分步判定，重生成时按同一消息内的 step 复用结果（最多20步）。已有存档自动读取玩家属性；无存档时传入角色卡实际属性。判定本身不会修改HP、经验或撤销记录。AI负责选择难度、属性、对抗条件及剧情后果。
+
+例：魅力9、基础DC8、目标魅力5、优势。工具计算最终DC=8+2.5-2=8.5，再投D20并加4.5比较。

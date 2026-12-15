@@ -1,9 +1,9 @@
 {
   "name": "st-rpg-engine",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "private": true,
   "scripts": {
-    "test": "node --test test.mjs adapter.test.mjs"
+    "test": "node --test test.mjs adapter.test.mjs checks.test.mjs"
   }
 }
