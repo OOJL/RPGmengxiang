@@ -91,7 +91,7 @@ function parseAuxPlan(raw){
  try{return normalizeRequest({batch:1,dice:value.dice}).dice;}catch{throw Error('辅助骰组数量、面数或用途不符合 RPG Dice 限制');}
 }
 
-async function requestAuxPlan({config,key,messages,getHeaders,fetchImpl=globalThis.fetch,signal}){
+async function requestAuxPlan({config,key,messages,getHeaders,fetchImpl=globalThis.fetch,signal,parsePlan=parseAuxPlan}){
  const c=validateAuxConfig(config,key);
  if(typeof getHeaders!=='function'||typeof fetchImpl!=='function')throw Error('当前酒馆缺少自定义请求接口');
  if(signal?.aborted)throw Error('辅助判定已取消');
@@ -110,16 +110,16 @@ async function requestAuxPlan({config,key,messages,getHeaders,fetchImpl=globalTh
   if(data?.error)throw Error('辅助渠道返回错误');
   const choice=data?.choices?.[0];
   if(!choice||choice.finish_reason==='length'||choice.finish_reason==='tool_calls'||choice.message?.tool_calls?.length)throw Error('辅助模型未返回完整骰组 JSON');
-  const dice=parseAuxPlan(choice.message?.content);
+  const parsed=parsePlan(choice.message?.content);
   const usage=data.usage;
-  return {dice,usage:{input:Number.isFinite(usage?.prompt_tokens)?usage.prompt_tokens:null,output:Number.isFinite(usage?.completion_tokens)?usage.completion_tokens:null}};
+  return {...(Array.isArray(parsed)?{dice:parsed}:{plan:parsed}),usage:{input:Number.isFinite(usage?.prompt_tokens)?usage.prompt_tokens:null,output:Number.isFinite(usage?.completion_tokens)?usage.completion_tokens:null}};
  }catch(e){
   if(timedOut)throw Error('辅助模型超时（'+c.timeout+' 秒）');
   if(signal?.aborted)throw Error('辅助判定已取消');
   // Never forward a raw provider response or a fetch exception containing a credential/URL.
   const msg=String(e?.message??'');
   const safe=/^(辅助模型 HTTP \d{3}|辅助渠道返回错误|辅助模型未返回完整骰组 JSON|辅助模型未返回有效 JSON|辅助模型返回的骰组 JSON 无法解析|辅助模型必须只返回 \{"dice":\[\.\.\.\]\}|骰组包含无效字段、骰点或控制字符|辅助骰组数量、面数或用途不符合 RPG Dice 限制)$/.test(msg);
-  throw Error(safe?msg:'辅助模型网络或响应格式错误');
+  throw Error(safe?msg:msg.startsWith('裁判方案：')?'裁判方案格式或公式无效':'辅助模型网络或响应格式错误');
  }finally{clearTimeout(timer);signal?.removeEventListener('abort',onAbort);}
 }
 
