@@ -54,7 +54,7 @@ test('one normal request receives only current pool, other tools preserved',()=>
  const req={messages:[{role:'user',content:'攻击'}],tools:[rpg,other],tool_choice:'required'};
  const result=prepareRandomPoolRequest(req,sample);
  assert.equal(result.phase,'pool');assert.equal(result.diceCount,3);assert.deepEqual(req.tools,[other]);assert.equal(req.tool_choice,'auto');
- assert.match(req.messages.at(-1).content,/D6: 1, 6/);assert.match(req.messages.at(-1).content,/D20: 18/);
+ assert.match(req.messages.at(-1).content,/D6（共2枚，已用0枚，剩余2枚）：01=1, 02=6/);assert.match(req.messages.at(-1).content,/D20（共1枚，已用0枚，剩余1枚）：01=18/);
  assert.equal(req.messages[0].content,'攻击');
 });
 test('no function calling required, custom exclusions preserved',()=>{
@@ -116,7 +116,7 @@ test('manual reroll replaces the preview only; the exact new preview is claimed'
  assert.equal(buffer.prepare(owner,spec),fresh);assert.equal(draws,6);
  const state=lockPool(oldState,'new',fresh);
  const req={messages:[{role:'user',content:'攻击'}]};prepareRandomPoolRequest(req,getLockedPool(state,'new'));
- assert.ok(req.messages.at(-1).content.includes(formatPoolPreview(fresh)));
+ for(const d of fresh.dice)assert.ok(req.messages.at(-1).content.includes(d.rolls.map((v,i)=>String(i+1).padStart(2,'0')+'='+v).join(', ')));
  assert.equal(buffer.consume(owner,first),false);assert.equal(buffer.consume(owner,fresh),true);
  const next=buffer.prepare(owner,spec);assert.notEqual(next,fresh);assert.equal(draws,9);
  assert.deepEqual(getLockedPool(state,'old'),first);

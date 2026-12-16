@@ -1,10 +1,11 @@
 import {randomDie,DICE_NOTATION,poolEnabled} from './dice.js';
 import {prepareAuxWithoutDice} from './auxiliary.js';
+import {CURRENT_HEADER,isolateRandomMessages,poolAuditId,normalizeOffsets,auditPrompt} from './pool-audit.js';
 
 const DEFAULT_POOL=Object.freeze([{sides:20,count:50}].map(d=>Object.freeze(d)));
 // Recognize only the exact previous factory preset; preserve all other custom configurations.
 const LEGACY_DEFAULT_POOL=Object.freeze([[2,6],[3,6],[4,8],[5,6],[6,12],[8,12],[10,12],[12,8],[20,24],[100,6]].map(([sides,count])=>Object.freeze({sides,count})));
-const POOL_RULES="以上是程序预先生成、固定且仅限当前玩家回合使用的骰池。按照当前世界书与行动确定是否需要随机判定；不需要则全部忽略。每种面数是独立的顺序队列，第一次使用该面数从第1枚开始，后续依次取用；例如2D6必须取接下来的两枚D6并按规则求和。同一判定只使用一次；禁止挑选、跳过、换序、重用、跨面数借用、根据预见的点数改变判定用途、规则、难度或行动。条件判定仅在世界书规定的条件成立时消耗对应骰点。没有对应面数或数量不足时，将该项保留待判定，禁止自行补骰、换骰、调用rpg_roll或使用旧骰池。已经结算过的事项不重复结算；若正在续写同一回合，从已确定的剩余位置取用，不能确定位置则保留待判定。按实际公式计算并更新剧情和状态栏；不在正文显示骰池、原始骰点、逐项投骰记录或内部数据。本条指令仅覆盖本回合随机数获取方式，其余世界书机制保持不变。";
+const POOL_RULES="当前请求的编号骰池是唯一有效随机数源。旧B批次、历史投骰记录、历史思考中的骰点、既往工具数据一律无效。按实际事件顺序取下一枚；条件未成立、固定效果和未命中的伤害不取骰。攻击命中、实际生效的武器伤害及技能伤害各自独立取骰，不重复或跳过。玩家行动结束后，所有仍存活且能行动的敌人按世界书完成其回合；普通敌人1次非攻击动作+2次攻击、精英/BOSS 1次非攻击动作+3次攻击（仅在世界书规定这些次数时适用）。只在需要的队列实际用完时保留随机事项，禁止提前停止、编造、换面数、借旧骰或申请工具。数值与叙事由世界书决定，所有最终数值按公式计算并同步状态栏。";
 const POOL_FAIL="当前 Random 模式没有可安全使用的固定骰池。直接结算可确定的行动；必要的随机判定保留待处理，不得编造骰点、使用其他回合骰点或请求投骰工具。";
 
 function validatePoolSpec(spec){
@@ -80,12 +81,28 @@ function getLockedPool(m,key){
  return (Array.isArray(m?.turns)?m.turns:[]).find(t=>t.key===key)?.randomPool??null;
 }
 
-function lockPool(m,key,pool){
+function needsRandomMigration(m,key,spec){
+ const entry=(Array.isArray(m?.turns)?m.turns:[]).find(t=>t.key===key);
+ if(!entry)return false;
+ if(entry.randomPool!=null){
+  const old=validatePool(entry.randomPool);
+  return spec.length===1&&spec[0].sides===20&&old.dice.some(d=>d.sides!==20);
+ }
+ return Boolean(entry.batches?.length||entry.judgement||entry.auxNoDice);
+}
+function lockPool(m,key,pool,{replaceLegacy=false}={}){
  if(typeof key!=='string'||!key)throw Error('当前玩家回合无效');
  const turns=Array.isArray(m?.turns)?m.turns:[],old=turns.find(t=>t.key===key);
- if(old?.randomPool!=null){validatePool(old.randomPool);return m;}
- if(old?.batches?.length||old?.judgement||old?.auxNoDice)throw Error('本回合已有其他模式的固定结果，下一回合才使用新骰池');
- const entry={...old,key,batches:[],randomPool:validatePool(pool)};
+ const checked=validatePool(pool);
+ const migrate=replaceLegacy&&needsRandomMigration(m,key,checked.dice);
+ if(old?.randomPool!=null&&!migrate){validatePool(old.randomPool);return m;}
+ if(!migrate&&(old?.batches?.length||old?.judgement||old?.auxNoDice))throw Error('本回合已有其他模式的固定结果，下一回合才使用新骰池');
+ const entry={...old,key,batches:[],randomPool:checked};
+ if(migrate){
+  // Keep prior bookkeeping in the current entry without making it a live random source.
+  entry.retiredMode={batches:old?.batches??[],judgement:old?.judgement??null,auxNoDice:old?.auxNoDice??false,randomPool:old?.randomPool??null};
+  delete entry.judgement;delete entry.auxNoDice;
+ }
  return {...m,turns:old?turns.map(t=>t.key===key?entry:t):[...turns,entry]};
 }
 
@@ -93,29 +110,47 @@ function formatPoolPreview(pool){
  const checked=validatePool(pool);
  return checked.dice.map(d=>'D'+d.sides+': '+d.rolls.join(', ')).join('\n');
 }
-function randomPoolText(pool){
- return '[RPG 本回合 Random 预投骰池]\n'+formatPoolPreview(pool)+'\n'+DICE_NOTATION+'\n上述每个逗号分隔的数字只是一枚对应面数骰子的原始点数；队列长度不是骰子面数，也不是单次判定的投骰数量。\n'+POOL_RULES;
+function randomPoolText(pool,{id=poolAuditId('',pool),offsets={}}={}){
+ const checked=validatePool(pool),start=normalizeOffsets(checked,offsets);
+ const d20=checked.dice.length===1&&checked.dice[0].sides===20;
+ const lines=checked.dice.map(d=>{
+  const n=start[d.sides],numbered=d.rolls.slice(n).map((v,i)=>String(i+n+1).padStart(2,'0')+'='+v).join(', ');
+  return 'D'+d.sides+'（共'+d.count+'枚，已用'+n+'枚，剩余'+(d.count-n)+'枚）：'+(numbered||'已耗尽');
+ });
+ const header=CURRENT_HEADER+' v1.6.2 | ID='+id+' | '+checked.dice.reduce((n,d)=>n+d.count,0)+'枚';
+ const strict=d20?'【D20唯一模式】一切随机判定（命中、武器伤害、技能伤害、反击、效果、经验等）必须使用本队列的1D20。不允许使用其他面数；凡旧示例或旧记录与当前D20配置冲突均忽略。不存在其他面数不足的情况；仅剩余D20=0且确实需要新骰点才算耗尽。':'【自定义多面数模式】严格按世界书要求的面数分别按序号取用；不能跨队列借骰。';
+ return [header,strict,...lines,DICE_NOTATION,'每项“序号=点数”表示一枚骰子，队列长度不是骰子面数。'+POOL_RULES,auditPrompt(id)].join('\n');
 }
-
-function prepareRandomPoolRequest(request,pool,parseYaml,kind='pool'){
+function prepareRandomPoolRequest(request,pool,parseYaml,kind='pool',options={}){
  const stats=prepareAuxWithoutDice(request,parseYaml,'random');
- const result={...stats,aux:false,random:true,phase:stats.phase==='fallback'?'pool-fallback':kind,diceGroups:0,diceCount:0};
+ const result={...stats,aux:false,random:true,phase:stats.phase==='fallback'?'pool-fallback':kind,diceGroups:0,diceCount:0,isolated:0};
  if(!request||!Array.isArray(request.messages))return result;
- // Never inject into quiet/structured requests, impersonation, or a request without a current player turn.
+ const scrub=isolateRandomMessages(request.messages);request.messages=scrub.messages;result.isolated=scrub.cleaned;
+ // Even if a malformed legacy tool pair forced the generic fallback, Random never exposes RPG rolls.
+ if(Array.isArray(request.tools)){
+  const others=request.tools.filter(t=>t?.function?.name!=='rpg_roll');
+  if(others.length!==request.tools.length){
+   if(others.length){request.tools=others;if(request.tool_choice==='required'||request.tool_choice?.function?.name==='rpg_roll')request.tool_choice='auto';}
+   else{delete request.tools;delete request.tool_choice;}
+  }
+ }
  if(kind==='background'||request.json_schema||['quiet','impersonate'].includes(request.type))return {...result,phase:'background'};
  if(pool){
-  const checked=validatePool(pool);
-  request.messages=[...request.messages,{role:'user',content:randomPoolText(checked)}];
+  const checked=validatePool(pool),id=options.id??poolAuditId(options.key??'',checked),offsets=normalizeOffsets(checked,options.offsets);
+  const injected=randomPoolText(checked,{id,offsets});
+  request.messages=[...request.messages,{role:'user',content:injected}];
   result.diceGroups=checked.dice.length;result.diceCount=checked.dice.reduce((n,d)=>n+d.count,0);
+  result.poolId=id;result.offsets=offsets;result.pool=checked;result.injected=injected;
  }else{
-  request.messages=[...request.messages,{role:'user',content:POOL_FAIL}];
+  const fail=POOL_FAIL+(options.reason?' '+options.reason:'');
+  request.messages=[...request.messages,{role:'user',content:fail}];
   if(result.phase!=='pool-fallback')result.phase='pool-unavailable';
+  if(options.reason)result.error=options.reason;
  }
- // A forced choice specifically naming RPG must not survive when other tools remain.
  if(request.tool_choice?.function?.name==='rpg_roll'){
   if(Array.isArray(request.tools)&&request.tools.some(t=>t?.function?.name!=='rpg_roll'))request.tool_choice='auto';
   else request.tool_choice='none';
  }
  return result;
 }
-export {DEFAULT_POOL,poolEnabled,validatePoolSpec,getPoolSpec,parsePoolSpec,formatPoolSpec,poolSize,validatePool,generatePool,createPoolBuffer,getLockedPool,lockPool,formatPoolPreview,randomPoolText,prepareRandomPoolRequest};
+export {DEFAULT_POOL,poolEnabled,validatePoolSpec,getPoolSpec,parsePoolSpec,formatPoolSpec,poolSize,validatePool,generatePool,createPoolBuffer,getLockedPool,needsRandomMigration,lockPool,formatPoolPreview,randomPoolText,prepareRandomPoolRequest};
